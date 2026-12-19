@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -18,15 +19,17 @@ import (
 )
 
 const (
-	qrLoginBase = "https://ssl.ptlogin2.qq.com"
-	qrAppID     = "716027609"
-	qrClientID  = "100497308"
-	qrJump      = "https://graph.qq.com/oauth2.0/login_jump"
-	qrRedirect  = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/"
+	qrLoginBase    = "https://ssl.ptlogin2.qq.com"
+	qrAppID        = "716027609"
+	qrClientID     = "100497308"
+	qrAuthorizeURL = "https://graph.qq.com/oauth2.0/authorize"
+	qrJump         = "https://graph.qq.com/oauth2.0/login_jump"
+	qrRedirect     = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/"
 )
 
 // check_sig 和 authorize 的凭据在重定向响应中，各步显式传递所需的 Cookie。
 func qrDo(req *http.Request) (*http.Response, error) {
+	req.Header.Set("User-Agent", "Mozilla/5.0")
 	req.Header.Set("Referer", "https://xui.ptlogin2.qq.com/")
 	httpClient := *client
 	httpClient.Jar = nil
@@ -59,7 +62,7 @@ func beginQR(_ *pluginsdk.Context) (*pluginsdk.AuthChallenge, error) {
 	if err != nil || http.DetectContentType(png) != "image/png" {
 		return nil, errors.New("QQ登录二维码图片无效")
 	}
-	for _, cookie := range resp.Cookies() {
+	for _, cookie := range qrCookies(resp) {
 		if cookie.Name == "qrsig" && cookie.Value != "" {
 			return &pluginsdk.AuthChallenge{
 				Type:      pluginsdk.AuthQR,
@@ -118,48 +121,86 @@ func (authenticator) Poll(_ *pluginsdk.Context, key string) (*pluginsdk.AuthStat
 	case "65", "68":
 		return &pluginsdk.AuthState{State: pluginsdk.AuthExpired}, nil
 	case "0":
-		cookies, err := qrCheckSig(fields[2])
+		// 确认后的票据只能兑换一次，失败时需要重新扫码。
+		state, err := qrConfirm(resp, fields[2], nickname)
 		if err != nil {
-			return nil, err
+			return nil, pluginsdk.Fail(pluginsdk.CodeAuthRequired, err.Error())
 		}
-		code, err := qrAuthorize(cookies)
-		if err != nil {
-			return nil, err
-		}
-		return qrMusicLogin(code, nickname)
+		return state, nil
 	default:
 		return nil, errors.New("未知的QQ扫码状态")
 	}
 }
 
-func qrCheckSig(jump string) ([]*http.Cookie, error) {
+// 代理可能合并 Set-Cookie，只有逗号后紧跟新 cookie 名时才分隔，保留 Expires 中的逗号。
+var qrCookieBoundary = regexp.MustCompile(`,[ \t]*([A-Za-z0-9_-]+=)`)
+
+func qrCookies(resp *http.Response) []*http.Cookie {
+	var cookies []*http.Cookie
+	for _, header := range resp.Header.Values("Set-Cookie") {
+		for part := range strings.SplitSeq(qrCookieBoundary.ReplaceAllString(header, "\n$1"), "\n") {
+			if c, err := http.ParseSetCookie(part); err == nil {
+				cookies = append(cookies, c)
+			}
+		}
+	}
+	return cookies
+}
+
+func qrConfirm(poll *http.Response, jump, nickname string) (*pluginsdk.AuthState, error) {
 	req, err := http.NewRequest(http.MethodGet, jump, nil)
 	if err != nil || req.URL.Scheme != "https" || req.URL.Host != "ssl.ptlogin2.graph.qq.com" ||
 		req.URL.EscapedPath() != "/check_sig" || req.URL.User != nil {
 		return nil, errors.New("QQ扫码登录跳转地址无效")
 	}
-	query := req.URL.Query()
-	if query.Get("uin") == "" || query.Get("ptsigx") == "" {
+	// 回调中的 ptsigx 可以包含字面量 +，不能按表单里的空格解析。
+	query, err := url.ParseQuery(strings.ReplaceAll(req.URL.RawQuery, "+", "%2B"))
+	if err != nil || query.Get("uin") == "" || query.Get("ptsigx") == "" {
 		return nil, errors.New("QQ扫码登录缺少确认参数")
+	}
+	req.URL.RawQuery = url.Values{
+		"uin": {query.Get("uin")}, "ptsigx": {query.Get("ptsigx")},
+		"pttype": {"1"}, "service": {"ptqrlogin"}, "nodirect": {"0"},
+		"s_url": {qrJump}, "ptlang": {"2052"}, "ptredirect": {"100"},
+		"aid": {qrAppID}, "daid": {"383"}, "pt_3rd_aid": {qrClientID},
+		"j_later": {"0"}, "low_login_hour": {"0"}, "regmaster": {"0"},
+		"pt_login_type": {"3"}, "pt_aid": {"0"}, "pt_aaid": {"16"}, "pt_light": {"0"},
+	}.Encode()
+	jar, _ := cookiejar.New(nil)
+	jar.SetCookies(poll.Request.URL, qrCookies(poll))
+	for _, cookie := range jar.Cookies(req.URL) {
+		req.AddCookie(cookie)
 	}
 	resp, err := qrDo(req)
 	if err != nil {
 		return nil, err
 	}
 	resp.Body.Close()
-	return resp.Cookies(), nil
-}
-
-func qrAuthorize(cookies []*http.Cookie) (string, error) {
-	var skey string
+	jar.SetCookies(req.URL, qrCookies(resp))
+	target, _ := url.Parse(qrAuthorizeURL)
+	cookies := jar.Cookies(target)
+	// 同名 Cookie 可能分别来自 qq.com 和 graph.qq.com，授权表单和请求头使用同一个值。
+	var skey *http.Cookie
+	others := cookies[:0]
 	for _, cookie := range cookies {
-		if cookie.Name == "p_skey" {
-			skey = cookie.Value
+		if cookie.Name != "p_skey" {
+			others = append(others, cookie)
+		} else if skey == nil && cookie.Value != "" {
+			skey = cookie
 		}
 	}
-	if skey == "" {
-		return "", errors.New("QQ登录确认未返回p_skey")
+	if skey == nil {
+		return nil, fmt.Errorf("QQ登录确认缺少p_skey（check_sig HTTP %d，Set-Cookie %d条，授权可用%d条）",
+			resp.StatusCode, len(resp.Header.Values("Set-Cookie")), len(cookies))
 	}
+	code, err := qrAuthorize(skey, others)
+	if err != nil {
+		return nil, err
+	}
+	return qrMusicLogin(code, nickname)
+}
+
+func qrAuthorize(skey *http.Cookie, cookies []*http.Cookie) (string, error) {
 	var ui [16]byte
 	rand.Read(ui[:])
 	ui[6] = ui[6]&0x0f | 0x40
@@ -169,11 +210,12 @@ func qrAuthorize(cookies []*http.Cookie) (string, error) {
 		"response_type": {"code"}, "client_id": {qrClientID}, "redirect_uri": {qrRedirect},
 		"scope": {"get_user_info"}, "state": {state}, "switch": {""},
 		"from_ptlogin": {"1"}, "src": {"1"}, "update_auth": {"1"}, "openapi": {"1010_1030"},
-		"g_tk": {qrHash33(skey, 5381)}, "auth_time": {strconv.FormatInt(time.Now().UnixMilli(), 10)},
+		"g_tk": {qrHash33(skey.Value, 5381)}, "auth_time": {strconv.FormatInt(time.Now().UnixMilli(), 10)},
 		"ui": {fmt.Sprintf("%x-%x-%x-%x-%x", ui[:4], ui[4:6], ui[6:8], ui[8:10], ui[10:])},
 	}
-	req, _ := http.NewRequest(http.MethodPost, "https://graph.qq.com/oauth2.0/authorize", strings.NewReader(form.Encode()))
+	req, _ := http.NewRequest(http.MethodPost, qrAuthorizeURL, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(skey)
 	for _, cookie := range cookies {
 		req.AddCookie(cookie)
 	}

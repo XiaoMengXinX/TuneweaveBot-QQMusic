@@ -62,22 +62,46 @@ func TestQRBeginAndPoll(t *testing.T) {
 }
 
 func TestQRConfirmed(t *testing.T) {
+	for _, tc := range []struct {
+		name, pollCookie string
+		confirmation     []string
+	}{
+		{"poll cookie survives redirect", "p_skey=test-skey; Domain=qq.com; Secure", []string{"p_uin=o42; Domain=.graph.qq.com; Secure"}},
+		{"more specific authorization path", "p_skey=old; Domain=qq.com; Secure", []string{"p_uin=o42; Domain=graph.qq.com; Secure", "p_skey=test-skey; Domain=graph.qq.com; Path=/oauth2.0; Secure"}},
+		{"merged cookies and scoped deletion", "p_skey=old; Domain=qq.com; Secure", []string{
+			"p_uin=o42; Domain=graph.qq.com; Expires=Wed, 18 Dec 2041 20:00:00 GMT, p_skey=test-skey; Domain=.graph.qq.com; Path=/; Secure",
+			"p_skey=; Domain=qq.com; Max-Age=0",
+			"session=private; Secure",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkQRConfirmed(t, tc.pollCookie, tc.confirmation)
+		})
+	}
+}
+
+func checkQRConfirmed(t *testing.T, pollCookie string, confirmation []string) {
 	host := cookieTestHost(t)
 	host.Transport = cookieTransport(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Host + r.URL.Path {
 		case "ssl.ptlogin2.qq.com/ptqrlogin":
-			return cookieResponse(`ptuiCB('0','0','https://ssl.ptlogin2.graph.qq.com/check_sig?uin=42&ptsigx=test','0','登录成功','小明');`), nil
+			resp := cookieResponse(`ptuiCB('0','0','https://ssl.ptlogin2.graph.qq.com/check_sig?uin=42&ptsigx=a+b%2Bc%3D&ptredirect=0','0','登录成功','小明');`)
+			resp.Header = http.Header{"Set-Cookie": {"uin=o42; Domain=.qq.com; Secure", "session=private; Secure", pollCookie}}
+			return resp, nil
 		case "ssl.ptlogin2.graph.qq.com/check_sig":
-			if r.Header.Get("Cookie") != "" || r.URL.Query().Get("ptsigx") != "test" {
+			q := r.URL.Query()
+			if r.Header.Get("Cookie") != "uin=o42; "+strings.Split(pollCookie, ";")[0] || q.Get("ptsigx") != "a+b+c=" || q.Get("uin") != "42" ||
+				q.Get("ptredirect") != "100" || q.Get("aid") != qrAppID || q.Get("pt_3rd_aid") != qrClientID ||
+				q.Get("s_url") != qrJump || q.Get("service") != "ptqrlogin" {
 				t.Fatal("unexpected check_sig session")
 			}
 			return &http.Response{StatusCode: 302, Header: http.Header{
-				"Location": {qrJump}, "Set-Cookie": {"p_skey=test-skey; Secure", "p_uin=o42; Secure"},
+				"Location": {qrJump}, "Set-Cookie": confirmation,
 			}}, nil
 		case "graph.qq.com/oauth2.0/authorize":
 			if r.Method != http.MethodPost || r.FormValue("g_tk") != "384279150" || r.FormValue("state") == "" ||
 				r.FormValue("client_id") != "100497308" || r.FormValue("redirect_uri") != qrRedirect ||
-				r.Header.Get("Cookie") != "p_skey=test-skey; p_uin=o42" {
+				r.Header.Get("Cookie") != "p_skey=test-skey; uin=o42; p_uin=o42" {
 				t.Fatal("unexpected OAuth session")
 			}
 			return &http.Response{StatusCode: 302, Header: http.Header{
@@ -151,8 +175,30 @@ func TestQRRejectsUnboundCode(t *testing.T) {
 			"Location": {qrRedirect + "&state=wrong&code=private"},
 		}}, nil
 	})
-	code, err := qrAuthorize([]*http.Cookie{{Name: "p_skey", Value: "test-skey"}})
+	code, err := qrAuthorize(&http.Cookie{Name: "p_skey", Value: "test-skey"}, nil)
 	if code != "" || err == nil || strings.Contains(err.Error(), "private") {
 		t.Fatal("expected OAuth state mismatch")
+	}
+}
+
+func TestQRConfirmationMissingSession(t *testing.T) {
+	host := cookieTestHost(t)
+	host.Transport = cookieTransport(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/ptqrlogin":
+			return cookieResponse(`ptuiCB('0','0','https://ssl.ptlogin2.graph.qq.com/check_sig?uin=42&ptsigx=private','0','','');`), nil
+		case "/check_sig":
+			return &http.Response{StatusCode: 302, Header: http.Header{
+				"Location": {qrJump + "?token=private"}, "Set-Cookie": {"p_skey=private; Domain=.graph.qq.com; Max-Age=0"},
+			}}, nil
+		default:
+			t.Fatal("attempted authorization with an expired cookie")
+			return nil, nil
+		}
+	})
+	state, err := (authenticator{}).Poll(&pluginsdk.Context{}, "test-sig")
+	e, ok := errors.AsType[*pluginsdk.Error](err)
+	if state != nil || !ok || e.Code != pluginsdk.CodeAuthRequired || !strings.Contains(e.Message, "302") || strings.Contains(e.Message, "private") {
+		t.Fatal("expected terminal error with sanitized HTTP status")
 	}
 }
