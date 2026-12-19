@@ -1,0 +1,236 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
+	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk/plugintest"
+)
+
+const (
+	cookieTestValid   = `{"code":0,"req1":{"code":0,"data":{"info":{"retCode":0,"nick":"private"}}}}`
+	cookieTestExpired = `{"code":0,"req1":{"code":1000}}`
+)
+
+type cookieTransport func(*http.Request) (*http.Response, error)
+
+func (f cookieTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func cookieTestHost(t *testing.T) *plugintest.Host {
+	t.Helper()
+	oldClient, oldCfg := client, cfg
+	t.Cleanup(func() { client, cfg = oldClient, oldCfg })
+	host := plugintest.New(t)
+	client = pluginsdk.NewHTTPClient()
+	cfg.Cookie, cfg.AutoRenew = "", false
+	return host
+}
+
+func cookieResponse(body string) *http.Response {
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func TestCookieParsing(t *testing.T) {
+	for _, tt := range []struct{ raw, uin, key string }{
+		{"", "0", ""},
+		{"uin = o00123; qm_keyst = fallback==", "123", "fallback=="},
+		{"uin=O0004; qm_keyst=other; qqmusic_key=primary", "4", "primary"},
+		{"uin=bad; qqmusic_key=; qm_keyst=secondary", "0", "secondary"},
+		{"otheruin=123; other_qqmusic_key=ignored", "0", ""},
+	} {
+		if uin, key := parseQQAuth(tt.raw); uin != tt.uin || key != tt.key {
+			t.Error("unexpected QQ authentication fields")
+		}
+	}
+}
+
+func TestCookieAnonymousAndInvalidInput(t *testing.T) {
+	host := cookieTestHost(t)
+	host.Transport = cookieTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("unexpected HTTP request")
+		return nil, nil
+	})
+	c := &pluginsdk.Context{}
+	auth := authenticator{}
+	if status, err := auth.Status(c); err != nil || status.Authenticated || status.Account != "" {
+		t.Fatal("anonymous access should report no login")
+	}
+	for _, invalid := range []string{"", "uin=42", "uin=bad; qm_keyst=x", "uin=42; qm_keyst=x\r\nX-Foo: y"} {
+		state, err := auth.Submit(c, "cookie", invalid)
+		if err != nil || state.State != pluginsdk.AuthExpired {
+			t.Error("invalid input accepted")
+		}
+	}
+}
+
+func TestCookieSubmitAndStatus(t *testing.T) {
+	host := cookieTestHost(t)
+	c := &pluginsdk.Context{}
+	auth := authenticator{}
+	cfg.Cookie = "uin=42; qm_keyst=old"
+	const raw = "uin=o00042; qm_keyst=new==; extra=private"
+	host.Transport = cookieTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodPost || r.URL.String() != "https://u.y.qq.com/cgi-bin/musicu.fcg" || r.Header.Get("Cookie") != "" {
+			t.Fatal("unexpected credential destination")
+		}
+		var request struct {
+			Comm struct{ Uin, Authst string }
+			Req1 struct{ Module, Method string }
+		}
+		if json.NewDecoder(r.Body).Decode(&request) != nil || request.Comm.Uin != "42" ||
+			request.Req1.Module != "music.UserInfo.userInfoServer" || request.Req1.Method != "GetLoginUserInfo" {
+			t.Fatal("unexpected login check")
+		}
+		if request.Comm.Authst == "new==" {
+			return cookieResponse(cookieTestValid), nil
+		}
+		return cookieResponse(cookieTestExpired), nil
+	})
+	if status, err := auth.Status(c); err != nil || status.Authenticated {
+		t.Fatal("invalid login reported available")
+	}
+	state, err := auth.Submit(c, "cookie", cfg.Cookie)
+	if err != nil || state.State != pluginsdk.AuthExpired {
+		t.Fatal("rejected submission should expire")
+	}
+	state, err = auth.Submit(c, "cookie", "Cookie: "+raw)
+	if err != nil || state.State != pluginsdk.AuthSuccess || state.Credential != raw ||
+		state.Persist == nil || state.Persist.Key != "cookie" || state.Nickname != "" {
+		t.Fatal("unexpected successful submission")
+	}
+	if len(host.KV) != 0 || parseCookieValue(cfg.Cookie, "qm_keyst") != "old" {
+		t.Fatal("submission changed the active credential before apply")
+	}
+	if err := auth.Apply(c, state.Credential); err != nil || cfg.Cookie != raw || string(host.KV["cookie"]) != raw {
+		t.Fatal("apply failed to persist the credential")
+	}
+	if err := initPlugin(c, "uin=42; qm_keyst=old"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Cookie != "uin=42; qm_keyst=old" {
+		t.Fatal("stored cookie replaced the host credential")
+	}
+	host.Config = map[string]string{"cookie": "uin=43; qm_keyst=config"}
+	if err := initPlugin(c, ""); err != nil || cfg.Cookie != "uin=43; qm_keyst=config" {
+		t.Fatal("stored cookie replaced a different configured account")
+	}
+}
+
+func TestCookieCheckErrors(t *testing.T) {
+	host := cookieTestHost(t)
+	cfg.Cookie = "uin=42; qqmusic_key=private"
+	for _, body := range []string{"", `{}`, `{"code":0,"req1":{"code":0,"data":{}}}`,
+		`{"code":0,"req1":{"code":500,"message":"private"}}`, "redirect", "network"} {
+		host.Transport = cookieTransport(func(r *http.Request) (*http.Response, error) {
+			switch body {
+			case "redirect":
+				if r.URL.Host != "u.y.qq.com" {
+					t.Fatal("followed a redirect")
+				}
+				resp := cookieResponse("")
+				resp.StatusCode = http.StatusTemporaryRedirect
+				resp.Header = http.Header{"Location": {"https://example.org/private"}}
+				return resp, nil
+			case "network":
+				return nil, errors.New("private")
+			}
+			return cookieResponse(body), nil
+		})
+		_, err := (authenticator{}).Status(&pluginsdk.Context{})
+		if err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatal("expected a sanitized service error")
+		}
+	}
+}
+
+func TestCookieRenewal(t *testing.T) {
+	const fields = "uin=42; qqmusic_key=old; psrf_qqopenid=id; psrf_qqrefresh_token=rt; psrf_qqaccess_token=at; extra=keep=="
+	now := time.Now().Unix()
+	raw := fmt.Sprintf("%s; psrf_musickey_createtime=%d", fields, now-21*3600)
+	for _, mode := range []string{"disabled", "missing", "fresh", "success", "rejected", "concurrent login"} {
+		t.Run(mode, func(t *testing.T) {
+			host := cookieTestHost(t)
+			cfg.AutoRenew = mode != "disabled"
+			cfg.Cookie = raw
+			switch mode {
+			case "missing":
+				cfg.Cookie = strings.Replace(raw, "psrf_qqrefresh_token=rt;", "", 1)
+			case "fresh":
+				cfg.Cookie = fmt.Sprintf("%s; psrf_musickey_createtime=%d", fields, now)
+			}
+			initial := cfg.Cookie
+			host.KV["cookie"] = []byte(initial)
+			calls := 0
+			host.Transport = cookieTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				var request struct {
+					Comm struct{ Authst string }
+					Req1 struct {
+						Module, Method string
+						Param          struct {
+							RefreshToken string `json:"refresh_token"`
+						}
+					}
+				}
+				if json.NewDecoder(r.Body).Decode(&request) != nil || r.URL.Scheme != "https" {
+					t.Fatal("invalid request")
+				}
+				if calls == 2 {
+					if r.URL.Host != "u6.y.qq.com" || request.Req1.Module != "QQConnectLogin.LoginServer" ||
+						request.Req1.Method != "QQLogin" || request.Req1.Param.RefreshToken != "rt" {
+						t.Fatal("invalid renewal request")
+					}
+					return cookieResponse(fmt.Sprintf(`{"code":0,"req1":{"code":0,"data":{"musickey":"new","musickeyCreateTime":%d,"refresh_token":"rotated","login_type":2}}}`, now)), nil
+				}
+				if calls == 3 {
+					if request.Comm.Authst != "new" {
+						t.Fatal("renewed credential was not checked")
+					}
+					if mode == "rejected" {
+						return cookieResponse(cookieTestExpired), nil
+					}
+					if mode == "concurrent login" {
+						host.KV["cookie"] = []byte("uin=43; qqmusic_key=other")
+					}
+				}
+				return cookieResponse(cookieTestValid), nil
+			})
+			status, err := (authenticator{}).Status(&pluginsdk.Context{})
+			if err != nil || !status.Authenticated {
+				t.Fatal("renewal interrupted an active session")
+			}
+			saved := string(host.KV["cookie"])
+			if mode != "concurrent login" && cfg.Cookie != saved {
+				t.Fatal("instance and KV differ")
+			}
+			switch mode {
+			case "success":
+				if calls != 3 || parseCookieValue(saved, "qqmusic_key") != "new" || parseCookieValue(saved, "qm_keyst") != "new" ||
+					parseCookieValue(saved, "psrf_qqrefresh_token") != "rotated" || parseCookieValue(saved, "extra") != "keep==" {
+					t.Fatal("renewed fields were not saved")
+				}
+			case "rejected":
+				if calls != 3 || saved != initial {
+					t.Fatal("unverified renewal replaced the active credential")
+				}
+			case "concurrent login":
+				if calls != 3 || parseCookieValue(saved, "qqmusic_key") != "other" {
+					t.Fatal("renewal replaced a more recent login")
+				}
+			default:
+				if calls != 1 || saved != initial {
+					t.Fatal("unexpected renewal")
+				}
+			}
+		})
+	}
+}

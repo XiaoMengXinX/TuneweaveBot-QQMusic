@@ -1,0 +1,276 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
+)
+
+func parseCookieValue(cookie, key string) string {
+	if key == "" {
+		return ""
+	}
+	for part := range strings.SplitSeq(cookie, ";") {
+		name, value, ok := strings.Cut(part, "=")
+		if ok && strings.TrimSpace(name) == key {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func qqLoginType(cookie string) int {
+	n, err := strconv.Atoi(parseCookieValue(cookie, "login_type"))
+	if err != nil {
+		return 2
+	}
+	return n
+}
+
+func parseQQAuth(cookie string) (uin, key string) {
+	uin = strings.TrimLeft(parseCookieValue(cookie, "uin"), "oO")
+	id, err := strconv.ParseUint(uin, 10, 64)
+	if err != nil {
+		id = 0
+	}
+	key = parseCookieValue(cookie, "qqmusic_key")
+	if key == "" {
+		key = parseCookieValue(cookie, "qm_keyst")
+	}
+	return strconv.FormatUint(id, 10), key
+}
+
+// 登录由宿主广播，续期只在执行 Status 的实例中发生。
+func cookieLoad(c *pluginsdk.Context) error {
+	if cfg.Cookie != "" && !cfg.AutoRenew {
+		return nil
+	}
+	value, found, err := c.KVGet("cookie")
+	if err != nil {
+		return errors.New("QQ音乐凭据读取失败")
+	}
+	if !found {
+		return nil
+	}
+	if cfg.Cookie != "" {
+		// 只接收同一账号更新的续期结果，保留管理员手动替换的凭据。
+		uid, _ := parseQQAuth(cfg.Cookie)
+		savedUID, _ := parseQQAuth(string(value))
+		if uid != savedUID || cookieCreated(string(value)) <= cookieCreated(cfg.Cookie) {
+			return nil
+		}
+	}
+	cfg.Cookie = string(value)
+	return nil
+}
+
+func cookieSave(c *pluginsdk.Context, credential string) error {
+	if err := c.KVSet("cookie", []byte(credential)); err != nil {
+		return errors.New("QQ音乐凭据保存失败")
+	}
+	cfg.Cookie = credential
+	return nil
+}
+
+func (authenticator) Status(c *pluginsdk.Context) (pluginsdk.AuthStatus, error) {
+	if err := cookieLoad(c); err != nil {
+		return pluginsdk.AuthStatus{}, err
+	}
+	raw := strings.TrimSpace(cfg.Cookie)
+	valid, err := cookieValidate(raw)
+	if valid && cfg.AutoRenew {
+		if err := cookieRenew(c, raw); err != nil {
+			c.Log(pluginsdk.LevelWarn, "QQ音乐凭据续期失败，继续使用当前凭据")
+		}
+	}
+	return pluginsdk.AuthStatus{Authenticated: valid}, err
+}
+
+func (authenticator) Submit(_ *pluginsdk.Context, _, token string) (*pluginsdk.AuthState, error) {
+	raw := strings.TrimSpace(token)
+	if prefix, value, ok := strings.Cut(raw, ":"); ok && strings.EqualFold(prefix, "Cookie") {
+		raw = strings.TrimSpace(value)
+	}
+	raw = strings.TrimSpace(strings.Trim(raw, "`'\""))
+	valid, err := cookieValidate(raw)
+	if err != nil {
+		return nil, err
+	}
+	if !valid {
+		return &pluginsdk.AuthState{State: pluginsdk.AuthExpired}, nil
+	}
+	return loginSuccess(raw, ""), nil
+}
+
+func cookieValidate(raw string) (bool, error) {
+	uin, key := parseQQAuth(raw)
+	if uin == "0" || key == "" || strings.ContainsAny(raw, "\r\n") {
+		return false, nil
+	}
+	payload := map[string]any{
+		"comm": map[string]any{
+			"ct": 24, "cv": 0, "format": "json",
+			"uin": uin, "authst": key, "tmeLoginType": qqLoginType(raw),
+		},
+		"req1": map[string]any{
+			"module": "music.UserInfo.userInfoServer", "method": "GetLoginUserInfo",
+			"param": struct{}{},
+		},
+	}
+	var data struct {
+		Info struct {
+			RetCode *int `json:"retCode"`
+		} `json:"info"`
+	}
+	ok, err := cookieRequest("https://u.y.qq.com/cgi-bin/musicu.fcg", payload, &data)
+	if !ok {
+		return false, err
+	}
+	if data.Info.RetCode == nil || *data.Info.RetCode != 0 {
+		return false, errors.New("QQ音乐登录信息异常")
+	}
+	return true, nil
+}
+
+// 凭据仅随 POST 发送到指定接口。网络错误和异常响应不能被宿主当成凭据过期。
+func cookieRequest(endpoint string, payload, data any) (bool, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return false, err
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	var result struct {
+		Code *int `json:"code"`
+		Req1 struct {
+			Code *int            `json:"code"`
+			Data json.RawMessage `json:"data"`
+		} `json:"req1"`
+	}
+	if err := qqRequest(req, &result); err != nil {
+		return false, err
+	}
+	if result.Code == nil || *result.Code != 0 || result.Req1.Code == nil {
+		return false, errors.New("QQ音乐认证响应异常")
+	}
+	switch *result.Req1.Code {
+	case 1000, 104400, 104401:
+		return false, nil
+	case 0:
+		if json.Unmarshal(result.Req1.Data, data) == nil {
+			return true, nil
+		}
+	}
+	return false, errors.New("QQ音乐认证结果异常")
+}
+
+type cookieRefreshData struct {
+	MusicKey     string      `json:"musickey"`
+	Created      json.Number `json:"musickeyCreateTime"`
+	AccessToken  string      `json:"access_token"`
+	RefreshToken string      `json:"refresh_token"`
+	UnionID      string      `json:"unionid"`
+	LoginType    json.Number `json:"login_type"`
+}
+
+func cookieCreated(raw string) int64 {
+	created, _ := strconv.ParseInt(parseCookieValue(raw, "psrf_musickey_createtime"), 10, 64)
+	return created
+}
+
+func cookieRenew(c *pluginsdk.Context, raw string) error {
+	created := cookieCreated(raw)
+	if created == 0 {
+		return nil
+	}
+	age := time.Since(time.Unix(created, 0))
+	if age < 20*time.Hour || age >= 24*time.Hour {
+		return nil
+	}
+	fields := make(map[string]string)
+	for part := range strings.SplitSeq(raw, ";") {
+		if name, value, ok := strings.Cut(part, "="); ok {
+			name = strings.TrimSpace(name)
+			if _, found := fields[name]; !found {
+				fields[name] = strings.TrimSpace(value)
+			}
+		}
+	}
+	if fields["psrf_qqrefresh_token"] == "" || fields["psrf_qqopenid"] == "" || fields["psrf_qqaccess_token"] == "" {
+		return nil
+	}
+	previous, _, err := c.KVGet("cookie")
+	if err != nil {
+		return err
+	}
+	uin, key := parseQQAuth(raw)
+	param := map[string]any{
+		"onlyNeedAccessToken": 0, "forceRefreshToken": 0,
+		"psrf_qqopenid": fields["psrf_qqopenid"], "refresh_token": fields["psrf_qqrefresh_token"],
+		"access_token": fields["psrf_qqaccess_token"], "expired_at": fields["psrf_access_token_expiresAt"],
+		"musicid": json.Number(uin), "str_musicid": uin, "encryptUin": fields["euin"],
+		"musickey": key, "musickeyCreateTime": created, "unionid": fields["psrf_qqunionid"],
+	}
+	payload := map[string]any{
+		"code": 0,
+		"req1": map[string]any{
+			"code": 0, "module": "QQConnectLogin.LoginServer", "method": "QQLogin", "param": param,
+		},
+	}
+	var data cookieRefreshData
+	ok, err := cookieRequest("https://u6.y.qq.com/cgi-bin/musicu.fcg?format=json&inCharset=utf8&outCharset=utf8", payload, &data)
+	if err != nil {
+		return err
+	}
+	next, err := data.Created.Int64()
+	if !ok || data.MusicKey == "" || data.MusicKey == "0" || err != nil || next <= created {
+		return errors.New("QQ音乐未返回新凭据")
+	}
+	updated, err := data.updateCookie(fields)
+	if err != nil {
+		return err
+	}
+	if valid, err := cookieValidate(updated); err != nil || !valid {
+		return errors.New("QQ音乐续期校验失败")
+	}
+	swapped, err := c.KVCompareAndSwap("cookie", previous, []byte(updated))
+	if err != nil {
+		return err
+	}
+	if swapped {
+		cfg.Cookie = updated
+	}
+	return nil
+}
+
+func (data cookieRefreshData) updateCookie(fields map[string]string) (string, error) {
+	fields["qqmusic_key"], fields["qm_keyst"] = data.MusicKey, data.MusicKey
+	fields["psrf_musickey_createtime"] = data.Created.String()
+	for name, value := range map[string]string{
+		"psrf_qqrefresh_token": data.RefreshToken, "psrf_qqaccess_token": data.AccessToken,
+		"psrf_qqunionid": data.UnionID, "login_type": data.LoginType.String(),
+	} {
+		if value != "" && value != "0" {
+			fields[name] = value
+		}
+	}
+	parts := make([]string, 0, len(fields))
+	for name, value := range fields {
+		if strings.ContainsAny(value, ";\r\n") {
+			return "", errors.New("QQ音乐续期字段异常")
+		}
+		parts = append(parts, name+"="+value)
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "; "), nil
+}
