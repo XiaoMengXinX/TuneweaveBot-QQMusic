@@ -2,7 +2,10 @@ name: Plugin
 
 on:
   push:
+    branches: [main]
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -11,48 +14,29 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: TuneweaveBot-QQMusic
     steps:
       - uses: actions/checkout@v6
         with:
-          path: TuneweaveBot-QQMusic
-          persist-credentials: false
-      - name: Checkout plugin SDK
-        uses: actions/checkout@v6
-        with:
-          repository: XiaoMengXinX/TuneweaveBot
-          ref: ${{ vars.TUNEWEAVEBOT_REF || 'master' }}
-          path: TuneweaveBot
-          sparse-checkout: pluginsdk
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
-          go-version-file: TuneweaveBot-QQMusic/go.mod
-          cache-dependency-path: TuneweaveBot-QQMusic/go.mod
+          go-version-file: go.mod
       - name: Test
         run: |
           GOOS=wasip1 GOARCH=wasm go vet ./...
           go test -race ./...
       - name: Build
-        env:
-          RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/latest/download
         run: |
-          ./build.sh
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            version=$(jq -er .version dist/version.json)
-            [[ "$GITHUB_REF_NAME" == "v$version" ]] || {
-              echo "::error::Expected tag v$version, got $GITHUB_REF_NAME"
-              exit 1
-            }
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            export RELEASE_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download"
           fi
+          ./build.sh
       - uses: actions/upload-artifact@v6
         with:
           name: qqmusic
           path: |
-            TuneweaveBot-QQMusic/dist/qqmusic.wasm.gz
-            TuneweaveBot-QQMusic/dist/version.json
+            dist/qqmusic.wasm.gz
+            dist/version.json
           if-no-files-found: error
 
   release:
@@ -72,10 +56,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
+          jq -e '.commit == env.GITHUB_SHA and ("v" + .version) == env.GITHUB_REF_NAME' version.json >/dev/null || {
+            echo "::error::Plugin version or commit does not match $GITHUB_REF_NAME ($GITHUB_SHA)"
+            exit 1
+          }
           jq -er '"\(.sha256)  qqmusic.wasm.gz"' version.json | sha256sum -c -
-          # 补发旧版本时保留较新版本的下载入口。
+          # 补发旧版本时，保留最高稳定版的下载入口。
           versions=$(gh api --paginate "repos/$GH_REPO/releases" \
-            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))')
           newest=$(printf '%s\n' "$versions" "$GITHUB_REF_NAME" | sort -V | tail -1)
           latest=false
           if [[ "$GITHUB_REF_NAME" == "$newest" ]]; then latest=true; fi

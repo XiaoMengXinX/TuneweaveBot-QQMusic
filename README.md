@@ -2,36 +2,34 @@
 
 独立的Go WASM插件，使用TuneweaveBot的pluginsdk ABI v2。插件名为 `qqmusic`，短代码为 `qq`。
 
-## 安装
+## 安装与更新
 
-使用支持ABI v2的TuneweaveBot。可在管理面板的插件页填入以下地址安装，也可以将压缩包放进宿主的插件目录并重载Bot。
+使用支持ABI v2的[TuneweaveBot](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/v1.0.0-beta.10)。在管理面板的插件页粘贴以下地址安装，然后重载插件。
 
 ```text
 https://github.com/XiaoMengXinX/TuneweaveBot-QQMusic/releases/latest/download/qqmusic.wasm.gz
 ```
 
-发布版通过同一目录下的 `version.json` 检查更新。需要回退时，从[历史版本](https://github.com/XiaoMengXinX/TuneweaveBot-QQMusic/releases)下载指定版本的压缩包。
+发布版通过[version.json](https://github.com/XiaoMengXinX/TuneweaveBot-QQMusic/releases/latest/download/version.json)检查更新。管理员可在面板中更新，也可以在私聊中发送 `/checkupdate`。需要回退时，从[历史版本](https://github.com/XiaoMengXinX/TuneweaveBot-QQMusic/releases)下载对应的压缩包。
 
-## 本地构建
+## 构建与测试
 
-使用Go 1.26或更高版本。将本仓库和 `TuneweaveBot` 放在同一目录下，Go通过 `../TuneweaveBot/pluginsdk` 引用支持ABI v2的SDK。在本仓库根目录执行
+使用Go 1.26或更高版本。`go.mod` 固定了插件SDK版本。在插件仓库根目录执行
 
 ```sh
-go test ./...
+GOWORK=off go test -race ./...
 ./build.sh
-mkdir -p ../TuneweaveBot/dist/plugins
-cp dist/qqmusic.wasm.gz ../TuneweaveBot/dist/plugins/
 ```
 
-以上命令假设宿主的 `[plugins] dir` 为 `dist/plugins`。如已配置其他目录，把压缩包复制到该目录，然后重载Bot。宿主也能直接加载 `dist/qqmusic.wasm`，同一目录内只放一种格式。
+脚本生成 `dist/qqmusic.wasm`、`dist/qqmusic.wasm.gz` 和 `dist/version.json`。将压缩包复制到宿主配置的 `[plugins] dir` 目录后重载插件。同一目录内只保留一种格式。
 
-构建脚本生成 `dist/version.json`，其中包含版本、构建时间、commit和压缩包的SHA-256。本地构建默认关闭在线更新，可用 `RELEASE_URL` 指定压缩包和版本文件所在的URL目录。
+`version.json` 记录版本号、构建时间、commit和压缩包的SHA-256。本地构建默认关闭在线更新。自行托管时，可将 `RELEASE_URL` 设为压缩包和版本文件所在目录的URL。
 
 ## 发布
 
-GitHub Actions从 `XiaoMengXinX/TuneweaveBot` 检出 `pluginsdk`，默认使用 `master`。如需指定SDK版本，可将本仓库的Actions变量 `TUNEWEAVEBOT_REF` 设为公开可访问且包含兼容SDK的分支、标签或commit。手动运行Plugin工作流可测试并下载构建产物。
+向 `main` 推送代码、向该分支提交PR或手动运行Plugin工作流时，GitHub Actions会运行检查和测试，并上传可供下载的构建产物。
 
-发布稳定版时，更新 `main.go` 中的 `pluginVersion` 并提交，再推送对应的 `vX.Y.Z` 标签。例如 `1.0.0` 对应 `v1.0.0`。工作流校验版本号和压缩包校验和后创建独立的GitHub Release。最高稳定版本作为Latest，补发旧版本时保留原来的更新入口。
+发布稳定版时，更新并提交 `main.go` 中的 `pluginVersion`，再推送对应的 `vX.Y.Z` 标签。只有标签推送会触发发布。工作流将Latest更新地址写入插件，核对版本号、commit和压缩包的SHA-256后创建Release。补发旧版时，Latest仍指向最高稳定版本。
 
 ## 使用
 
