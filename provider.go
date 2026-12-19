@@ -19,7 +19,7 @@ func qqSummary(song *qqSong) pluginsdk.TrackSummary {
 }
 
 func (provider) Metadata(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.TrackSummary, error) {
-	song, err := qqDetail(ref.ID)
+	song, err := resolveDetail(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -28,7 +28,7 @@ func (provider) Metadata(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Tr
 }
 
 func (provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Track, error) {
-	song, err := qqDetail(ref.ID)
+	song, err := resolveDetail(ref)
 	if err != nil {
 		return nil, err
 	}

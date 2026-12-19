@@ -114,3 +114,13 @@ func qqDetail(id string) (*qqSong, error) {
 	}
 	return song, nil
 }
+
+func resolveDetail(ref pluginsdk.Ref) (*qqSong, error) {
+	if ref.ResolveData != "" && isSongMID(ref.ID) {
+		var song qqSong
+		if json.Unmarshal([]byte(ref.ResolveData), &song) == nil && song.MID == ref.ID {
+			return &song, nil
+		}
+	}
+	return qqDetail(ref.ID)
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -153,6 +154,13 @@ func TestCanonicalizeQQMusic(t *testing.T) {
 		want,
 	} {
 		got, err := (provider{}).Canonicalize(nil, ref)
+		if ref.ID == "12345" {
+			var song qqSong
+			if json.Unmarshal([]byte(got.ResolveData), &song) != nil || song.ID != 12345 || song.MID != matcherMID {
+				t.Error("missing or incorrect canonical song data")
+			}
+			got.ResolveData = ""
+		}
 		if err != nil || got != want {
 			t.Errorf("Canonicalize(%+v) = %+v, %v", ref, got, err)
 		}

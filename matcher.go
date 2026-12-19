@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -71,17 +72,25 @@ func (provider) Canonicalize(_ *pluginsdk.Context, ref pluginsdk.Ref) (pluginsdk
 		return pluginsdk.Ref{}, pluginsdk.Fail(pluginsdk.CodeUnsupported, "unsupported QQ Music resource")
 	}
 	id := strings.TrimSpace(ref.ID)
+	if isSongMID(id) {
+		return songRef(id), nil
+	}
 	if isSongNumber(id) {
 		song, err := qqDetail(id)
 		if err != nil {
 			return pluginsdk.Ref{}, err
 		}
-		id = song.MID
+		if isSongMID(song.MID) {
+			data, err := json.Marshal(song)
+			if err != nil {
+				return pluginsdk.Ref{}, err
+			}
+			canonical := songRef(song.MID)
+			canonical.ResolveData = string(data)
+			return canonical, nil
+		}
 	}
-	if !isSongMID(id) {
-		return pluginsdk.Ref{}, pluginsdk.Fail(pluginsdk.CodeNotFound, "invalid QQ Music song ID")
-	}
-	return songRef(id), nil
+	return pluginsdk.Ref{}, pluginsdk.Fail(pluginsdk.CodeNotFound, "invalid QQ Music song ID")
 }
 
 func matchSongLink(text string) (string, error) {

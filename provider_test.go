@@ -34,7 +34,7 @@ func qqTestHost(t *testing.T, respond func(*http.Request) string) *plugintest.Ho
 }
 
 const qqTestDetail = `{"code":0,"req":{"code":0,"data":{"track_info":{
-	"mid":"003TestSongMID","title":"Title (Live)","name":"Title","interval":120,
+	"id":12345,"mid":"003TestSongMID","title":"Title (Live)","name":"Title","interval":120,
 	"singer":[{"name":" A "},{"name":" "},{"name":"B"}],
 	"album":{"name":"Album","mid":"album","time_public":"2020-01-02"},
 	"index_album":3,"index_cd":0,
@@ -101,6 +101,47 @@ func TestQQLyricsAndMetadata(t *testing.T) {
 	_, err = p.Metadata(nil, songRef("other"))
 	if e, ok := errors.AsType[*pluginsdk.Error](err); !ok || e.Code != pluginsdk.CodeNotFound {
 		t.Fatal("accepted metadata for a different song")
+	}
+}
+
+func TestQQResolveNumericDetail(t *testing.T) {
+	p := provider{}
+	want := songRef("003TestSongMID")
+	qqTestHost(t, func(*http.Request) string { return qqTestDetail })
+	ref, err := p.Canonicalize(nil, pluginsdk.Ref{ID: "12345", Sub: "songid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	qqTestHost(t, func(r *http.Request) string {
+		var body struct{ Req struct{ Method string } }
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Req.Method != "UrlGetVkey" {
+			t.Fatal("expected only a vkey request after canonicalization")
+		}
+		return `{"code":0,"req":{"code":0,"data":{"midurlinfo":[
+			{"filename":"M800media.mp3","vkey":"ok","purl":"M800media.mp3"}
+		]}}}`
+	})
+	summary, err := p.Metadata(nil, ref)
+	if err != nil || summary.Ref != want || summary.Title != "Title (Live)" {
+		t.Fatalf("unexpected summary: %+v, %v", summary, err)
+	}
+	track, err := p.Resolve(nil, ref)
+	if err != nil || track.Ref != want || track.Title != summary.Title || track.AudioURL == "" {
+		t.Fatalf("unexpected track: %+v, %v", track, err)
+	}
+}
+
+func TestQQDetailFallback(t *testing.T) {
+	qqTestHost(t, func(*http.Request) string { return qqTestDetail })
+	want := songRef("003TestSongMID")
+	for _, data := range []string{"", "{", `{"mid":"002qU5aY3Qu24y","title":"Other"}`} {
+		ref := want
+		ref.ResolveData = data
+		summary, err := (provider{}).Metadata(nil, ref)
+		if err != nil || summary.Ref != want || summary.Title != "Title (Live)" {
+			t.Fatalf("unexpected metadata for ResolveData %q: %+v, %v", data, summary, err)
+		}
 	}
 }
 
