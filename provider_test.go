@@ -22,8 +22,9 @@ func qqTestHost(t *testing.T, respond func(*http.Request) string) *plugintest.Ho
 	oldClient, oldConfig := client, cfg
 	t.Cleanup(func() { client, cfg = oldClient, oldConfig })
 	host := plugintest.New(t)
-	client = pluginsdk.NewHTTPClient()
-	cfg.Cookie, cfg.Quality = "", "high"
+	if err := host.Call("init", struct{}{}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
 	host.Transport = qqTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Scheme != "https" || (r.URL.Host != "u.y.qq.com" && r.URL.Host != "c.y.qq.com") {
 			t.Fatal("unexpected API host")
@@ -175,7 +176,6 @@ func TestQQResolveFallbackAndTags(t *testing.T) {
 			{"filename":"M800media.mp3","vkey":"ok","purl":"M800media.mp3?test=1"}
 		]}}}`
 	})
-	cfg.Quality = "hires"
 	tr, err := (provider{}).Resolve(nil, songRef("003TestSongMID"))
 	if err != nil || calls != 2 || tr.Ext != "mp3" || tr.Size != 4800000 || tr.BitRate != 320000 ||
 		tr.AudioURL != "https://ws.stream.qqmusic.qq.com/M800media.mp3?test=1" {

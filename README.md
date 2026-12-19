@@ -4,7 +4,7 @@
 
 ## 安装
 
-使用支持ABI v2的TuneweaveBot。首个稳定版发布后，可在管理面板的插件页填入以下地址安装，也可以将压缩包放进宿主的插件目录并重载Bot。
+使用支持ABI v2的TuneweaveBot。可在管理面板的插件页填入以下地址安装，也可以将压缩包放进宿主的插件目录并重载Bot。
 
 ```text
 https://github.com/XiaoMengXinX/TuneweaveBot-QQMusic/releases/latest/download/qqmusic.wasm.gz
@@ -29,7 +29,7 @@ cp dist/qqmusic.wasm.gz ../TuneweaveBot/dist/plugins/
 
 ## 发布
 
-GitHub Actions从 `XiaoMengXinX/TuneweaveBot` 检出 `pluginsdk`，默认使用 `master`。若ABI v2尚未合入该分支，先将本仓库的Actions变量 `TUNEWEAVEBOT_REF` 设为公开可访问且包含兼容SDK的分支、标签或commit。手动运行Plugin工作流可测试并下载构建产物。
+GitHub Actions从 `XiaoMengXinX/TuneweaveBot` 检出 `pluginsdk`，默认使用 `master`。如需指定SDK版本，可将本仓库的Actions变量 `TUNEWEAVEBOT_REF` 设为公开可访问且包含兼容SDK的分支、标签或commit。手动运行Plugin工作流可测试并下载构建产物。
 
 发布稳定版时，更新 `main.go` 中的 `pluginVersion` 并提交，再推送对应的 `vX.Y.Z` 标签。例如 `1.0.0` 对应 `v1.0.0`。工作流校验版本号和压缩包校验和后创建独立的GitHub Release。最高稳定版本作为Latest，补发旧版本时保留原来的更新入口。
 
@@ -52,13 +52,13 @@ GitHub Actions从 `XiaoMengXinX/TuneweaveBot` 检出 `pluginsdk`，默认使用 
 [plugins.qqmusic]
 enabled = true
 cookie = ""
-quality = "high"
+quality = "hires"
 auto_renew = false
 ```
 
 访客可以搜索和播放平台开放的歌曲。管理员可在Bot私聊或面板登录。手动提交的Cookie需包含 `uin` 和 `qqmusic_key` 或 `qm_keyst`。请妥善保管宿主配置文件和数据库。
 
-`quality` 可选 `hires`、`lossless`、`high` 和 `standard`。插件从所选音质开始，按账号权限和平台返回的可用音源逐档降低。
+`quality` 默认为 `hires`。插件从所选音质开始，按 `hires`、`lossless`、`high`、`standard` 的顺序逐档尝试。已有配置中的 `quality` 会保留，想优先播放Hi-Res时请将它设为 `hires`。
 
 启用 `auto_renew` 后，插件在定时检查登录状态时尝试续期。续期需要完整的QQ授权信息和凭据创建时间，更新后的凭据保存在宿主插件KV中。
 

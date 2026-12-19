@@ -27,14 +27,13 @@ func qqQualities(file qqFile, preferred string) []qqQuality {
 		{"standard", "M500" + file.MID + ".mp3", "mp3", file.Standard, 128000},
 	}
 	preferred = strings.ToLower(strings.TrimSpace(preferred))
-	start := 2 // 默认 high
 	for i, level := range levels {
 		if level.name == preferred {
-			start = i
+			levels = levels[i:]
 			break
 		}
 	}
-	return slices.DeleteFunc(levels[start:], func(level qqQuality) bool { return level.size <= 0 })
+	return slices.DeleteFunc(levels, func(level qqQuality) bool { return level.size <= 0 })
 }
 
 type qqVKey struct {
