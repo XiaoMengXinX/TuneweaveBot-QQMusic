@@ -107,7 +107,7 @@ func TestCookieSubmitAndStatus(t *testing.T) {
 		state.Persist == nil || state.Persist.Key != "cookie" || state.Nickname != "" {
 		t.Fatal("unexpected successful submission")
 	}
-	if len(host.KV) != 0 || parseCookieValue(cfg.Cookie, "qm_keyst") != "old" {
+	if host.KV["cookie"] != nil || parseCookieValue(cfg.Cookie, "qm_keyst") != "old" {
 		t.Fatal("submission changed the active credential before apply")
 	}
 	if err := auth.Apply(c, state.Credential); err != nil || cfg.Cookie != raw || string(host.KV["cookie"]) != raw {
@@ -123,6 +123,45 @@ func TestCookieSubmitAndStatus(t *testing.T) {
 	if err := initPlugin(c, ""); err != nil || cfg.Cookie != "uin=43; qm_keyst=config" {
 		t.Fatal("stored cookie replaced a different configured account")
 	}
+}
+
+func TestSearchUsesCurrentLogin(t *testing.T) {
+	host := cookieTestHost(t)
+	c := &pluginsdk.Context{}
+	const login = "uin=42; qqmusic_key=valid"
+	cfg.Cookie = login
+	expected := login
+	host.Transport = cookieTransport(func(r *http.Request) (*http.Response, error) {
+		var body struct{ Req, Req1 struct{ Method string } }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Req1.Method == "GetLoginUserInfo" {
+			return cookieResponse(cookieTestExpired), nil
+		}
+		if body.Req.Method != "DoSearchForQQMusicDesktop" || r.Header.Get("Cookie") != expected {
+			t.Fatal("wrong search session")
+		}
+		return cookieResponse(`{"code":0,"req":{"code":0,"data":{}}}`), nil
+	})
+	search := func() {
+		t.Helper()
+		if _, _, err := (provider{}).Search(c, "test", 10, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	search()
+	auth := authenticator{}
+	if status, err := auth.Status(c); err != nil || status.Authenticated {
+		t.Fatal("expected login expiry")
+	}
+	expected = ""
+	search()
+	if err := auth.Apply(c, login); err != nil {
+		t.Fatal(err)
+	}
+	expected = login
+	search()
 }
 
 func TestCookieCheckErrors(t *testing.T) {

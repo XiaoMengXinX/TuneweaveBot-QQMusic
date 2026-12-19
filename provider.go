@@ -27,7 +27,7 @@ func (provider) Metadata(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Tr
 	return &summary, nil
 }
 
-func (provider) Resolve(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Track, error) {
+func (provider) Resolve(c *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Track, error) {
 	song, err := qqDetail(ref.ID)
 	if err != nil {
 		return nil, err
@@ -47,13 +47,21 @@ func (provider) Resolve(_ *pluginsdk.Context, ref pluginsdk.Ref) (*pluginsdk.Tra
 		TagPayload:   qqTags(song, summary),
 	}
 	track.URL = ref.URL
-	return track, qqResolveAudio(song, track)
+	cookie, err := activeCookie(c)
+	if err != nil {
+		return nil, err
+	}
+	return track, qqResolveAudio(song, track, cookie)
 }
 
-func (provider) Search(_ *pluginsdk.Context, keyword string, limit, offset int) ([]pluginsdk.TrackSummary, int, error) {
+func (provider) Search(c *pluginsdk.Context, keyword string, limit, offset int) ([]pluginsdk.TrackSummary, int, error) {
 	keyword = strings.TrimSpace(keyword)
 	if keyword == "" || limit <= 0 || offset < 0 {
 		return nil, 0, pluginsdk.Fail(pluginsdk.CodeInvalidRequest, "invalid QQ Music search")
+	}
+	cookie, err := activeCookie(c)
+	if err != nil {
+		return nil, 0, err
 	}
 	// SDK 的 offset 可能落在 QQ 音乐分页中间，此时从下一页补齐。
 	page, skip := offset/limit+1, offset%limit
@@ -62,7 +70,7 @@ func (provider) Search(_ *pluginsdk.Context, keyword string, limit, offset int) 
 		var data qqSearchResult
 		err := qqRPC("music.search.SearchCgiService", "DoSearchForQQMusicDesktop", map[string]any{
 			"query": keyword, "page_num": page, "num_per_page": limit, "search_type": 0, "grp": 1,
-		}, "", &data)
+		}, cookie, &data)
 		if err != nil {
 			return nil, 0, err
 		}

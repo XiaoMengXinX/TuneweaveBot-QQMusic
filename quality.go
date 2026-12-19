@@ -62,7 +62,7 @@ func qqAudioURL(item qqVKey) string {
 	return u.String()
 }
 
-func qqResolveAudio(song *qqSong, track *pluginsdk.Track) error {
+func qqResolveAudio(song *qqSong, track *pluginsdk.Track, cookie string) error {
 	levels := qqQualities(song.File, cfg.Quality)
 	if len(levels) == 0 {
 		return &pluginsdk.NoAudio{Reason: "QQ音乐没有可用的音质"}
@@ -83,7 +83,7 @@ func qqResolveAudio(song *qqSong, track *pluginsdk.Track) error {
 	err := qqRPC("music.vkey.GetVkey", "UrlGetVkey", map[string]any{
 		"guid": hex.EncodeToString(guid[:]), "filename": filenames, "songmid": mids,
 		"songtype": types, "loginflag": 1, "platform": "20",
-	}, cfg.Cookie, &data)
+	}, cookie, &data)
 	if err != nil {
 		return err
 	}

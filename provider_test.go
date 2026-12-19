@@ -69,7 +69,6 @@ func TestQQPublicSearchOffset(t *testing.T) {
 		}
 		return `{"code":0,"req":{"code":0,"data":{"meta":{"sum":5},"body":{"song":{"list":[{"mid":"E","title":"five"}]}}}}}`
 	})
-	cfg.Cookie = "uin=42; qm_keyst=old"
 	items, total, err := (provider{}).Search(&pluginsdk.Context{}, " test ", 2, 3)
 	if err != nil || total != 5 || len(items) != 2 || items[0].Ref != songRef("D") ||
 		items[0].Title != "four" || items[1].Title != "five" {

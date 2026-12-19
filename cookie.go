@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -76,7 +77,7 @@ func cookieSave(c *pluginsdk.Context, credential string) error {
 		return errors.New("QQ音乐凭据保存失败")
 	}
 	cfg.Cookie = credential
-	return nil
+	return c.KVDelete("expired")
 }
 
 func (authenticator) Status(c *pluginsdk.Context) (pluginsdk.AuthStatus, error) {
@@ -85,12 +86,44 @@ func (authenticator) Status(c *pluginsdk.Context) (pluginsdk.AuthStatus, error) 
 	}
 	raw := strings.TrimSpace(cfg.Cookie)
 	valid, err := cookieValidate(raw)
-	if valid && cfg.AutoRenew {
+	if err != nil || raw == "" {
+		return pluginsdk.AuthStatus{}, err
+	}
+	if !valid {
+		digest := sha256.Sum256([]byte(raw))
+		return pluginsdk.AuthStatus{}, c.KVSet("expired", digest[:])
+	}
+	if err := c.KVDelete("expired"); err != nil {
+		return pluginsdk.AuthStatus{}, err
+	}
+	if cfg.AutoRenew {
 		if err := cookieRenew(c, raw); err != nil {
 			c.Log(pluginsdk.LevelWarn, "QQ音乐凭据续期失败，继续使用当前凭据")
 		}
 	}
-	return pluginsdk.AuthStatus{Authenticated: valid}, err
+	return pluginsdk.AuthStatus{Authenticated: true}, nil
+}
+
+// Status 和点歌可能在不同实例上运行。失效标记仅匹配被拒的凭据。
+func activeCookie(c *pluginsdk.Context) (string, error) {
+	if cfg.AutoRenew {
+		if err := cookieLoad(c); err != nil {
+			return "", err
+		}
+	}
+	raw := strings.TrimSpace(cfg.Cookie)
+	if raw == "" {
+		return "", nil
+	}
+	expired, _, err := c.KVGet("expired")
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256([]byte(raw))
+	if bytes.Equal(expired, digest[:]) {
+		return "", nil
+	}
+	return raw, nil
 }
 
 func (authenticator) Submit(_ *pluginsdk.Context, _, token string) (*pluginsdk.AuthState, error) {
