@@ -48,28 +48,30 @@ func parseQQAuth(cookie string) (uin, key string) {
 	return strconv.FormatUint(id, 10), key
 }
 
-// 登录由宿主广播，续期只在执行 Status 的实例中发生。
-func cookieLoad(c *pluginsdk.Context) error {
-	if cfg.Cookie != "" && !cfg.AutoRenew {
-		return nil
+// 返回校验前的 KV 快照，续期时用它做 CAS，避免覆盖同时发生的登录。
+func cookieLoad(c *pluginsdk.Context) ([]byte, error) {
+	created := cookieCreated(cfg.Cookie)
+	// 手填 Cookie 缺少时间戳时，无法判断 KV 中的凭据是否更新。
+	if cfg.Cookie != "" && (!cfg.AutoRenew || created <= 0) {
+		return nil, nil
 	}
 	value, found, err := c.KVGet("cookie")
 	if err != nil {
-		return errors.New("QQ音乐凭据读取失败")
+		return nil, errors.New("QQ音乐凭据读取失败")
 	}
 	if !found {
-		return nil
+		return nil, nil
 	}
+	saved := string(value)
 	if cfg.Cookie != "" {
-		// 只接收同一账号更新的续期结果，保留管理员手动替换的凭据。
 		uid, _ := parseQQAuth(cfg.Cookie)
-		savedUID, _ := parseQQAuth(string(value))
-		if uid != savedUID || cookieCreated(string(value)) <= cookieCreated(cfg.Cookie) {
-			return nil
+		savedUID, _ := parseQQAuth(saved)
+		if uid != savedUID || cookieCreated(saved) <= created {
+			return value, nil
 		}
 	}
-	cfg.Cookie = string(value)
-	return nil
+	cfg.Cookie = saved
+	return value, nil
 }
 
 func cookieSave(c *pluginsdk.Context, credential string) error {
@@ -81,7 +83,8 @@ func cookieSave(c *pluginsdk.Context, credential string) error {
 }
 
 func (authenticator) Status(c *pluginsdk.Context) (pluginsdk.AuthStatus, error) {
-	if err := cookieLoad(c); err != nil {
+	previous, err := cookieLoad(c)
+	if err != nil {
 		return pluginsdk.AuthStatus{}, err
 	}
 	raw := strings.TrimSpace(cfg.Cookie)
@@ -97,7 +100,7 @@ func (authenticator) Status(c *pluginsdk.Context) (pluginsdk.AuthStatus, error) 
 		return pluginsdk.AuthStatus{}, err
 	}
 	if cfg.AutoRenew {
-		if err := cookieRenew(c, raw); err != nil {
+		if err := cookieRenew(c, raw, previous); err != nil {
 			c.Log(pluginsdk.LevelWarn, "QQ音乐凭据续期失败，继续使用当前凭据")
 		}
 	}
@@ -107,7 +110,7 @@ func (authenticator) Status(c *pluginsdk.Context) (pluginsdk.AuthStatus, error) 
 // Status 和点歌可能在不同实例上运行。失效标记仅匹配被拒的凭据。
 func activeCookie(c *pluginsdk.Context) (string, error) {
 	if cfg.AutoRenew {
-		if err := cookieLoad(c); err != nil {
+		if _, err := cookieLoad(c); err != nil {
 			return "", err
 		}
 	}
@@ -212,18 +215,24 @@ type cookieRefreshData struct {
 	Created      json.Number `json:"musickeyCreateTime"`
 	AccessToken  string      `json:"access_token"`
 	RefreshToken string      `json:"refresh_token"`
+	OpenID       string      `json:"openid"`
+	ExpiresAt    json.Number `json:"expired_at"`
+	EncryptUin   string      `json:"encryptUin"`
 	UnionID      string      `json:"unionid"`
 	LoginType    json.Number `json:"login_type"`
 }
 
 func cookieCreated(raw string) int64 {
-	created, _ := strconv.ParseInt(parseCookieValue(raw, "psrf_musickey_createtime"), 10, 64)
+	created, err := strconv.ParseInt(parseCookieValue(raw, "psrf_musickey_createtime"), 10, 64)
+	if err != nil {
+		return 0
+	}
 	return created
 }
 
-func cookieRenew(c *pluginsdk.Context, raw string) error {
+func cookieRenew(c *pluginsdk.Context, raw string, previous []byte) error {
 	created := cookieCreated(raw)
-	if created == 0 {
+	if created <= 0 {
 		return nil
 	}
 	age := time.Since(time.Unix(created, 0))
@@ -242,11 +251,12 @@ func cookieRenew(c *pluginsdk.Context, raw string) error {
 	if fields["psrf_qqrefresh_token"] == "" || fields["psrf_qqopenid"] == "" || fields["psrf_qqaccess_token"] == "" {
 		return nil
 	}
-	previous, _, err := c.KVGet("cookie")
-	if err != nil {
-		return err
-	}
 	uin, key := parseQQAuth(raw)
+	if previous != nil {
+		if saved, _ := parseQQAuth(string(previous)); saved != uin {
+			return nil
+		}
+	}
 	param := map[string]any{
 		"onlyNeedAccessToken": 0, "forceRefreshToken": 0,
 		"psrf_qqopenid": fields["psrf_qqopenid"], "refresh_token": fields["psrf_qqrefresh_token"],
@@ -291,7 +301,9 @@ func (data cookieRefreshData) updateCookie(fields map[string]string) (string, er
 	fields["psrf_musickey_createtime"] = data.Created.String()
 	for name, value := range map[string]string{
 		"psrf_qqrefresh_token": data.RefreshToken, "psrf_qqaccess_token": data.AccessToken,
-		"psrf_qqunionid": data.UnionID, "login_type": data.LoginType.String(),
+		"psrf_qqopenid": data.OpenID, "psrf_qqunionid": data.UnionID,
+		"euin": data.EncryptUin, "login_type": data.LoginType.String(),
+		"psrf_access_token_expiresAt": data.ExpiresAt.String(),
 	} {
 		if value != "" && value != "0" {
 			fields[name] = value

@@ -55,7 +55,8 @@ func initPlugin(c *pluginsdk.Context, credential string) error {
 	if credential != "" {
 		cfg.Cookie = credential
 	}
-	return cookieLoad(c)
+	_, err := cookieLoad(c)
+	return err
 }
 
 func (authenticator) Begin(c *pluginsdk.Context, mode string) (*pluginsdk.AuthChallenge, error) {

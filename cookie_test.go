@@ -125,6 +125,36 @@ func TestCookieSubmitAndStatus(t *testing.T) {
 	}
 }
 
+func TestAutoRenewManualCookie(t *testing.T) {
+	host := cookieTestHost(t)
+	const manual = "uin=o0042; qm_keyst=manual"
+	const saved = "uin=42; qqmusic_key=stored; psrf_musickey_createtime=200"
+	host.Config = map[string]any{"cookie": manual, "auto_renew": true}
+	host.KV["cookie"] = []byte(saved)
+	host.Transport = cookieTransport(func(r *http.Request) (*http.Response, error) {
+		var req struct{ Comm struct{ Authst string } }
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Comm.Authst != "manual" {
+			t.Fatal("status checked the wrong cookie")
+		}
+		return cookieResponse(cookieTestValid), nil
+	})
+	c := &pluginsdk.Context{}
+	if err := initPlugin(c, ""); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := (authenticator{}).Status(c); err != nil || !status.Authenticated {
+		t.Fatal("manual cookie was not accepted")
+	}
+	if got, err := activeCookie(c); err != nil || got != manual || string(host.KV["cookie"]) != saved {
+		t.Fatal("manual cookie or stored credential changed")
+	}
+
+	cfg.Cookie = manual + "; psrf_musickey_createtime=100"
+	if got, err := activeCookie(c); err != nil || got != saved {
+		t.Fatal("newer credential from another instance was ignored")
+	}
+}
+
 func TestSearchUsesCurrentLogin(t *testing.T) {
 	host := cookieTestHost(t)
 	c := &pluginsdk.Context{}
@@ -192,10 +222,11 @@ func TestCookieCheckErrors(t *testing.T) {
 }
 
 func TestCookieRenewal(t *testing.T) {
-	const fields = "uin=42; qqmusic_key=old; psrf_qqopenid=id; psrf_qqrefresh_token=rt; psrf_qqaccess_token=at; extra=keep=="
+	const fields = "uin=42; qqmusic_key=old; psrf_qqopenid=id; psrf_qqrefresh_token=rt; psrf_qqaccess_token=at; " +
+		"psrf_access_token_expiresAt=123; euin=old; psrf_qqunionid=keep; extra=keep=="
 	now := time.Now().Unix()
 	raw := fmt.Sprintf("%s; psrf_musickey_createtime=%d", fields, now-21*3600)
-	for _, mode := range []string{"disabled", "missing", "fresh", "success", "rejected", "concurrent login"} {
+	for _, mode := range []string{"disabled", "missing", "fresh", "success", "rejected", "concurrent login", "prior login"} {
 		t.Run(mode, func(t *testing.T) {
 			host := cookieTestHost(t)
 			cfg.AutoRenew = mode != "disabled"
@@ -208,6 +239,9 @@ func TestCookieRenewal(t *testing.T) {
 			}
 			initial := cfg.Cookie
 			host.KV["cookie"] = []byte(initial)
+			if mode == "prior login" {
+				host.KV["cookie"] = []byte("uin=43; qqmusic_key=other")
+			}
 			calls := 0
 			host.Transport = cookieTransport(func(r *http.Request) (*http.Response, error) {
 				calls++
@@ -223,12 +257,18 @@ func TestCookieRenewal(t *testing.T) {
 				if json.NewDecoder(r.Body).Decode(&request) != nil || r.URL.Scheme != "https" {
 					t.Fatal("invalid request")
 				}
+				if calls == 1 && mode == "concurrent login" {
+					host.KV["cookie"] = []byte("uin=43; qqmusic_key=other")
+				}
 				if calls == 2 {
 					if r.URL.Host != "u6.y.qq.com" || request.Req1.Module != "QQConnectLogin.LoginServer" ||
 						request.Req1.Method != "QQLogin" || request.Req1.Param.RefreshToken != "rt" {
 						t.Fatal("invalid renewal request")
 					}
-					return cookieResponse(fmt.Sprintf(`{"code":0,"req1":{"code":0,"data":{"musickey":"new","musickeyCreateTime":%d,"refresh_token":"rotated","login_type":2}}}`, now)), nil
+					return cookieResponse(fmt.Sprintf(`{"code":0,"req1":{"code":0,"data":{
+						"musickey":"new","musickeyCreateTime":%d,"refresh_token":"rotated","login_type":2,
+						"access_token":"access","openid":"open","expired_at":456,"encryptUin":"encrypted"
+					}}}`, now)), nil
 				}
 				if calls == 3 {
 					if request.Comm.Authst != "new" {
@@ -236,9 +276,6 @@ func TestCookieRenewal(t *testing.T) {
 					}
 					if mode == "rejected" {
 						return cookieResponse(cookieTestExpired), nil
-					}
-					if mode == "concurrent login" {
-						host.KV["cookie"] = []byte("uin=43; qqmusic_key=other")
 					}
 				}
 				return cookieResponse(cookieTestValid), nil
@@ -248,18 +285,31 @@ func TestCookieRenewal(t *testing.T) {
 				t.Fatal("renewal interrupted an active session")
 			}
 			saved := string(host.KV["cookie"])
-			if mode != "concurrent login" && cfg.Cookie != saved {
+			if mode != "concurrent login" && mode != "prior login" && cfg.Cookie != saved {
 				t.Fatal("instance and KV differ")
 			}
 			switch mode {
 			case "success":
-				if calls != 3 || parseCookieValue(saved, "qqmusic_key") != "new" || parseCookieValue(saved, "qm_keyst") != "new" ||
-					parseCookieValue(saved, "psrf_qqrefresh_token") != "rotated" || parseCookieValue(saved, "extra") != "keep==" {
-					t.Fatal("renewed fields were not saved")
+				if calls != 3 || cookieCreated(saved) != now {
+					t.Fatal("renewal did not advance the creation time")
+				}
+				for name, want := range map[string]string{
+					"qqmusic_key": "new", "qm_keyst": "new", "login_type": "2",
+					"psrf_qqrefresh_token": "rotated", "psrf_qqaccess_token": "access",
+					"psrf_qqopenid": "open", "psrf_access_token_expiresAt": "456", "euin": "encrypted",
+					"psrf_qqunionid": "keep", "extra": "keep==",
+				} {
+					if parseCookieValue(saved, name) != want {
+						t.Errorf("wrong renewed field %s", name)
+					}
 				}
 			case "rejected":
 				if calls != 3 || saved != initial {
 					t.Fatal("unverified renewal replaced the active credential")
+				}
+			case "prior login":
+				if calls != 1 || parseCookieValue(saved, "qqmusic_key") != "other" {
+					t.Fatal("replaced other account")
 				}
 			case "concurrent login":
 				if calls != 3 || parseCookieValue(saved, "qqmusic_key") != "other" {

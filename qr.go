@@ -206,9 +206,6 @@ func qrMusicLogin(code, nickname string) (*pluginsdk.AuthState, error) {
 		cookieRefreshData
 		MusicID    json.Number `json:"musicid"`
 		StrMusicID string      `json:"str_musicid"`
-		OpenID     string      `json:"openid"`
-		ExpiresAt  json.Number `json:"expired_at"`
-		EncryptUin string      `json:"encryptUin"`
 	}
 	ok, err := cookieRequest("https://u.y.qq.com/cgi-bin/musicu.fcg", payload, &data)
 	if err != nil {
@@ -223,14 +220,6 @@ func qrMusicLogin(code, nickname string) (*pluginsdk.AuthState, error) {
 		return nil, errors.New("QQ音乐登录凭据无效")
 	}
 	fields := map[string]string{"uin": id, "qm_str_musicid": id, "login_type": "2"}
-	for name, value := range map[string]string{
-		"psrf_qqopenid": data.OpenID, "euin": data.EncryptUin,
-		"psrf_access_token_expiresAt": data.ExpiresAt.String(),
-	} {
-		if value != "" {
-			fields[name] = value
-		}
-	}
 	cookie, err := data.updateCookie(fields)
 	if err != nil {
 		return nil, err
