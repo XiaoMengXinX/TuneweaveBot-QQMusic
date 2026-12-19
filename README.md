@@ -4,7 +4,7 @@
 
 ## 安装与更新
 
-使用支持ABI v2的[TuneweaveBot](https://github.com/XiaoMengXinX/TuneweaveBot/releases/tag/v1.0.0-beta.11)。在管理面板的插件页粘贴以下地址安装，然后重载插件。
+使用支持ABI v2的[TuneweaveBot](https://github.com/XiaoMengXinX/TuneweaveBot/releases)。在管理面板的插件页粘贴以下地址。安装成功后，Bot会等待当前任务完成并自动重载。
 
 ```text
 https://github.com/XiaoMengXinX/TuneweaveBot-QQMusic/releases/latest/download/qqmusic.wasm.gz
@@ -14,9 +14,11 @@ https://github.com/XiaoMengXinX/TuneweaveBot-QQMusic/releases/latest/download/qq
 
 ## 构建与测试
 
-使用Go 1.26或更高版本。在插件仓库根目录执行 `./build.sh --check` 运行检查、测试并构建，直接执行 `./build.sh` 只构建。
+使用Go 1.27.5或更高版本。在插件仓库根目录执行 `./build.sh --check` 运行检查、测试并构建，直接执行 `./build.sh` 只构建。
 
-独立构建和CI通过 `pluginsdk@latest` 选择SDK，在临时模块文件中锁定本次构建的依赖，保留仓库中的 `go.mod` 和 `go.sum`。`version.json` 的 `sdk` 字段记录实际版本。使用本地SDK联调时，在尚无 `go.work` 的插件目录执行 `go work init . ../TuneweaveBot/pluginsdk`，再按上述命令构建。设置 `GOWORK=off` 可切回独立构建。
+独立构建和CI需要Git和上游仓库的网络访问权限。脚本直接从上游解析一次 `pluginsdk@latest`，在临时模块文件中锁定测试和打包所用的版本，保留仓库中的 `go.mod` 和 `go.sum`。同一标签再次构建时可能选中更新的SDK，可在 `dist/version.json` 的 `sdk` 字段查看实际版本。
+
+使用本地SDK联调时，在尚无 `go.work` 的插件目录执行 `go work init . ../TuneweaveBot/pluginsdk`。脚本沿用当前工作区，本地SDK的版本标为 `workspace`。执行 `GOWORK=off ./build.sh --check` 可按CI的方式独立构建。
 
 脚本生成 `dist/qqmusic.wasm`、`dist/qqmusic.wasm.gz` 和 `dist/version.json`。将压缩包复制到宿主配置的 `[plugins] dir` 目录后重载插件。同一目录内只保留一种格式。
 
@@ -55,7 +57,11 @@ auto_renew = false
 
 `quality` 默认为 `hires`。插件从所选音质开始，按 `hires`、`lossless`、`high`、`standard` 的顺序逐档尝试。已有配置中的 `quality` 会保留，想优先播放Hi-Res时请将它设为 `hires`。
 
-启用 `auto_renew` 后，插件在定时检查登录状态时尝试续期。续期需要完整的QQ授权信息和凭据创建时间，更新后的凭据保存在宿主插件KV中。
+扫码或提交Cookie成功后，插件将凭据存入KV，宿主将其写回配置。配置中的 `cookie` 留空时，插件仍会读取KV。
+
+启用 `auto_renew` 后，插件在登录检测时尝试续期。续期需要完整的QQ授权信息和凭据创建时间。续期结果保存在KV中。配置中有创建时间时，插件会选用KV中同一账号更新的凭据。手动填写且没有创建时间的Cookie优先使用配置值。
+
+只想关闭掉登录提醒时，在 `/plugin` 或面板中关闭提醒（`auth_notify = false`），保留登录检测（`auth_check = true`）。关闭检测会暂停定时续期。
 
 ## 来源与许可
 
