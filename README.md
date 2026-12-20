@@ -38,7 +38,7 @@ https://github.com/XiaoMengXinX/TuneweaveBot-QQMusic/releases/latest/download/qq
 | `/qqmusic 0039MnYb0qxYhV` | 按MID点歌，也支持数字ID和QQ音乐单曲链接 |
 | `/search qq 关键词` | 查看搜索结果 |
 | `/lyric qq 0039MnYb0qxYhV` | 获取歌词 |
-| `/login qq` | 用手机QQ扫描二维码，2分钟内确认 |
+| `/login qq` | 扫码登录（推荐） |
 | `/login qq token` | 提交QQ音乐Cookie |
 
 ## 配置与登录
@@ -52,11 +52,13 @@ quality = "hires"
 auto_renew = true
 ```
 
-访客可以搜索和播放平台开放的歌曲。管理员可在Bot私聊或面板登录。手动提交的Cookie需包含 `uin` 和 `qqmusic_key` 或 `qm_keyst`。请妥善保管宿主配置文件和数据库。
+访客可以搜索和播放平台开放的歌曲。需要登录时，推荐管理员私聊发送 `/login qq` 或在管理面板选择扫码登录，用手机QQ扫描二维码并在2分钟内确认。
+
+也可私聊发送 `/login qq token`，用QQ音乐Cookie回复Bot的提示消息。Cookie需包含 `uin`，以及 `qqmusic_key` 或 `qm_keyst` 中的至少一项。
 
 `quality` 默认为 `hires`。插件从所选音质开始，按 `hires`、`lossless`、`high`、`standard` 的顺序逐档尝试。已有配置中的 `quality` 会保留，想优先播放Hi-Res时请将它设为 `hires`。
 
-扫码或提交Cookie成功后，插件将凭据保存在数据库的插件KV中。TuneweaveBot从 `v1.0.0-beta.16` 起优先使用数据库中的凭据，缺少主凭据时才导入旧配置的 `cookie`。管理员可私聊发送 `/logout qq` 清除共享会话。
+从TuneweaveBot `v1.0.0-beta.15` 起，登录和续期只更新SQLite中的插件KV。宿主仅在数据库缺少主凭据键时导入旧配置的 `cookie`。管理员可私聊发送 `/logout qq` 清除共享会话。退出后，重启Bot会继续使用访客身份。
 
 `auto_renew` 默认开启。升级时保留已有的 `auto_renew = false`，需要续期时请改为 `true` 或删除该行并重载。
 
