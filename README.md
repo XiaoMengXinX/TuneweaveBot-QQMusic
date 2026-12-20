@@ -48,20 +48,23 @@ https://github.com/XiaoMengXinX/TuneweaveBot-QQMusic/releases/latest/download/qq
 ```toml
 [plugins.qqmusic]
 enabled = true
-cookie = ""
 quality = "hires"
-auto_renew = false
+auto_renew = true
 ```
 
 访客可以搜索和播放平台开放的歌曲。管理员可在Bot私聊或面板登录。手动提交的Cookie需包含 `uin` 和 `qqmusic_key` 或 `qm_keyst`。请妥善保管宿主配置文件和数据库。
 
 `quality` 默认为 `hires`。插件从所选音质开始，按 `hires`、`lossless`、`high`、`standard` 的顺序逐档尝试。已有配置中的 `quality` 会保留，想优先播放Hi-Res时请将它设为 `hires`。
 
-扫码或提交Cookie成功后，插件将凭据存入KV，宿主将其写回配置。配置中的 `cookie` 留空时，插件仍会读取KV。
+扫码或提交Cookie成功后，插件将凭据保存在数据库的插件KV中。TuneweaveBot从 `v1.0.0-beta.16` 起优先使用数据库中的凭据，缺少主凭据时才导入旧配置的 `cookie`。管理员可私聊发送 `/logout qq` 清除共享会话。
 
-启用 `auto_renew` 后，插件在登录检测时尝试续期。续期需要完整的QQ授权信息和凭据创建时间。续期结果保存在KV中。配置中有创建时间时，插件会选用KV中同一账号更新的凭据。手动填写且没有创建时间的Cookie优先使用配置值。
+`auto_renew` 默认开启。升级时保留已有的 `auto_renew = false`，需要续期时请改为 `true` 或删除该行并重载。
 
-只想关闭掉登录提醒时，在 `/plugin` 或面板中关闭提醒（`auth_notify = false`），保留登录检测（`auth_check = true`）。关闭检测会暂停定时续期。
+宿主默认在启动时及每30分钟检查登录状态。插件根据 `psrf_musickey_createtime` 判断续期时间。凭据创建超过20小时且未满24小时，插件会携带现有授权字段尝试续期。部分字段缺失时能否续期由QQ音乐决定。缺少创建时间时只检查登录状态。
+
+新凭据通过登录验证后，插件才会替换原凭据。续期失败时，插件继续检查原会话。原会话失效后，公开歌曲仍可通过访客模式播放。
+
+只想关闭登录失效提醒时，在 `/plugin` 或面板中关闭提醒（`auth_notify = false`），保留登录检测（`auth_check = true`）。关闭检测会暂停定时续期。
 
 ## 来源与许可
 

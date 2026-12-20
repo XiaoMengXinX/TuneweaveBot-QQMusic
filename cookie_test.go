@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
@@ -226,21 +227,23 @@ func TestCookieRenewal(t *testing.T) {
 		"psrf_access_token_expiresAt=123; euin=old; psrf_qqunionid=keep; extra=keep=="
 	now := time.Now().Unix()
 	raw := fmt.Sprintf("%s; psrf_musickey_createtime=%d", fields, now-21*3600)
-	for _, mode := range []string{"disabled", "missing", "fresh", "success", "rejected", "concurrent login", "prior login"} {
+	for _, mode := range []string{"disabled", "missing fields", "success", "rejected", "renewal failed", "expired", "concurrent login", "prior login"} {
 		t.Run(mode, func(t *testing.T) {
 			host := cookieTestHost(t)
-			cfg.AutoRenew = mode != "disabled"
-			cfg.Cookie = raw
+			initial := raw
 			switch mode {
-			case "missing":
-				cfg.Cookie = strings.Replace(raw, "psrf_qqrefresh_token=rt;", "", 1)
-			case "fresh":
-				cfg.Cookie = fmt.Sprintf("%s; psrf_musickey_createtime=%d", fields, now)
+			case "disabled":
+				host.Config = map[string]bool{"auto_renew": false}
+			case "missing fields":
+				initial = fmt.Sprintf("uin=42; qm_keyst=old; psrf_musickey_createtime=%d; psrf_qqunionid=keep; extra=keep==", now-21*3600)
 			}
-			initial := cfg.Cookie
 			host.KV["cookie"] = []byte(initial)
 			if mode == "prior login" {
 				host.KV["cookie"] = []byte("uin=43; qqmusic_key=other")
+			}
+			c := &pluginsdk.Context{}
+			if err := initPlugin(c, initial); err != nil {
+				t.Fatal(err)
 			}
 			calls := 0
 			host.Transport = cookieTransport(func(r *http.Request) (*http.Response, error) {
@@ -257,40 +260,60 @@ func TestCookieRenewal(t *testing.T) {
 				if json.NewDecoder(r.Body).Decode(&request) != nil || r.URL.Scheme != "https" {
 					t.Fatal("invalid request")
 				}
-				if calls == 1 && mode == "concurrent login" {
-					host.KV["cookie"] = []byte("uin=43; qqmusic_key=other")
-				}
-				if calls == 2 {
-					if r.URL.Host != "u6.y.qq.com" || request.Req1.Module != "QQConnectLogin.LoginServer" ||
-						request.Req1.Method != "QQLogin" || request.Req1.Param.RefreshToken != "rt" {
+				if request.Req1.Method == "QQLogin" {
+					wantToken := "rt"
+					if mode == "missing fields" {
+						wantToken = ""
+					}
+					if calls != 1 || r.URL.Host != "u6.y.qq.com" || request.Req1.Module != "QQConnectLogin.LoginServer" || request.Req1.Param.RefreshToken != wantToken {
 						t.Fatal("invalid renewal request")
+					}
+					switch mode {
+					case "concurrent login":
+						host.KV["cookie"] = []byte("uin=43; qqmusic_key=other")
+						host.KV["expired"] = []byte("other")
+					case "renewal failed", "expired":
+						return cookieResponse(cookieTestExpired), nil
 					}
 					return cookieResponse(fmt.Sprintf(`{"code":0,"req1":{"code":0,"data":{
 						"musickey":"new","musickeyCreateTime":%d,"refresh_token":"rotated","login_type":2,
 						"access_token":"access","openid":"open","expired_at":456,"encryptUin":"encrypted"
 					}}}`, now)), nil
 				}
-				if calls == 3 {
-					if request.Comm.Authst != "new" {
-						t.Fatal("renewed credential was not checked")
-					}
+				if r.URL.Host != "u.y.qq.com" || request.Req1.Method != "GetLoginUserInfo" {
+					t.Fatal("unexpected login check")
+				}
+				switch request.Comm.Authst {
+				case "new":
 					if mode == "rejected" {
 						return cookieResponse(cookieTestExpired), nil
 					}
+				case "old":
+					if mode == "expired" {
+						return cookieResponse(cookieTestExpired), nil
+					}
+				default:
+					t.Fatal("unexpected session")
 				}
 				return cookieResponse(cookieTestValid), nil
 			})
-			status, err := (authenticator{}).Status(&pluginsdk.Context{})
-			if err != nil || !status.Authenticated {
-				t.Fatal("renewal interrupted an active session")
-			}
+			status, err := (authenticator{}).Status(c)
 			saved := string(host.KV["cookie"])
-			if mode != "concurrent login" && mode != "prior login" && cfg.Cookie != saved {
+			if mode == "concurrent login" {
+				if err == nil || calls != 2 || parseCookieValue(saved, "qqmusic_key") != "other" || string(host.KV["expired"]) != "other" {
+					t.Fatal("stale renewal affected a newer session")
+				}
+				return
+			}
+			if err != nil || status.Authenticated != (mode != "expired") {
+				t.Fatal("incorrect login state")
+			}
+			if mode != "prior login" && cfg.Cookie != saved {
 				t.Fatal("instance and KV differ")
 			}
 			switch mode {
-			case "success":
-				if calls != 3 || cookieCreated(saved) != now {
+			case "success", "missing fields":
+				if calls != 2 || cookieCreated(saved) != now {
 					t.Fatal("renewal did not advance the creation time")
 				}
 				for name, want := range map[string]string{
@@ -311,9 +334,9 @@ func TestCookieRenewal(t *testing.T) {
 				if calls != 1 || parseCookieValue(saved, "qqmusic_key") != "other" {
 					t.Fatal("replaced other account")
 				}
-			case "concurrent login":
-				if calls != 3 || parseCookieValue(saved, "qqmusic_key") != "other" {
-					t.Fatal("renewal replaced a more recent login")
+			case "renewal failed", "expired":
+				if calls != 2 || saved != initial || (host.KV["expired"] != nil) != (mode == "expired") {
+					t.Fatal("renewal failure did not check the original session")
 				}
 			default:
 				if calls != 1 || saved != initial {
@@ -322,4 +345,35 @@ func TestCookieRenewal(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRenewalWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := cookieTestHost(t)
+		c := &pluginsdk.Context{}
+		if err := initPlugin(c, ""); err != nil {
+			t.Fatal(err)
+		}
+		renewals := 0
+		h.Transport = cookieTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host == "u6.y.qq.com" {
+				renewals++
+				return cookieResponse(cookieTestExpired), nil
+			}
+			return cookieResponse(cookieTestValid), nil
+		})
+		for _, tt := range []struct {
+			age  time.Duration
+			want int
+		}{
+			{0, 0}, {20 * time.Hour, 0}, {20*time.Hour + time.Second, 1},
+			{24*time.Hour - time.Second, 1}, {24 * time.Hour, 0},
+		} {
+			cfg.Cookie = fmt.Sprintf("uin=42; qqmusic_key=old; psrf_musickey_createtime=%d", time.Now().Add(-tt.age).Unix())
+			renewals = 0
+			if _, err := (authenticator{}).Status(c); err != nil || renewals != tt.want {
+				t.Errorf("age %v: renewals=%d, err=%v", tt.age, renewals, err)
+			}
+		}
+	})
 }

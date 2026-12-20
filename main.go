@@ -7,10 +7,11 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
-const pluginVersion = "1.0.3"
+const pluginVersion = "1.1.0"
 const providerName = "qqmusic"
 const displayName = "QQ音乐"
 const defaultQuality = "hires"
+const defaultAutoRenew = true
 
 var (
 	commitSHA, buildTime, updateURL, versionURL string
@@ -37,7 +38,7 @@ func init() {
 			HTTPAllowedHosts: []string{"y.qq.com", "*.y.qq.com", "ssl.ptlogin2.qq.com", "ssl.ptlogin2.graph.qq.com", "graph.qq.com", "url.cn"},
 			ConfigSchema: []pluginsdk.ConfigField{
 				{Key: "cookie", Type: "string", Secret: true, Default: "", Comment: "QQ 音乐 Cookie，也可用 /login qqmusic 扫码登录"},
-				{Key: "auto_renew", Type: "bool", Default: false, Comment: "定时检查登录状态时，使用 QQ 授权信息续期"},
+				{Key: "auto_renew", Type: "bool", Default: defaultAutoRenew, Comment: "登录检测时自动续期QQ音乐凭据"},
 				{Key: "quality", Type: "string", Default: defaultQuality, Comment: "优先音质：hires/lossless/high/standard"},
 			},
 		},
@@ -50,6 +51,7 @@ func main() {}
 func initPlugin(c *pluginsdk.Context, credential string) error {
 	client = pluginsdk.NewHTTPClient()
 	cfg.Quality = defaultQuality
+	cfg.AutoRenew = defaultAutoRenew
 	if err := c.Config(&cfg); err != nil {
 		return err
 	}

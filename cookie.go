@@ -88,23 +88,37 @@ func (authenticator) Status(c *pluginsdk.Context) (pluginsdk.AuthStatus, error) 
 		return pluginsdk.AuthStatus{}, err
 	}
 	raw := strings.TrimSpace(cfg.Cookie)
-	valid, err := cookieValidate(raw)
-	if err != nil || raw == "" {
-		return pluginsdk.AuthStatus{}, err
+	if raw == "" {
+		return pluginsdk.AuthStatus{}, nil
 	}
-	if !valid {
-		digest := sha256.Sum256([]byte(raw))
-		return pluginsdk.AuthStatus{}, c.KVSet("expired", digest[:])
-	}
-	if err := c.KVDelete("expired"); err != nil {
-		return pluginsdk.AuthStatus{}, err
-	}
+	// 续期由创建时间触发。未取得可用的新凭据时，再检查原会话。
+	var updated string
 	if cfg.AutoRenew {
-		if err := cookieRenew(c, raw, previous); err != nil {
-			c.Log(pluginsdk.LevelWarn, "QQ音乐凭据续期失败，继续使用当前凭据")
+		updated, err = cookieRenew(raw, previous)
+		if err != nil {
+			c.Log(pluginsdk.LevelWarn, "QQ音乐凭据续期失败，检查原会话")
 		}
 	}
-	return pluginsdk.AuthStatus{Authenticated: true}, nil
+	if updated != "" {
+		swapped, err := c.KVCompareAndSwap("cookie", previous, []byte(updated))
+		if err != nil {
+			return pluginsdk.AuthStatus{}, err
+		}
+		if !swapped {
+			return pluginsdk.AuthStatus{}, errors.New("QQ音乐凭据已变更，跳过本次检查结果")
+		}
+		cfg.Cookie = updated
+	} else {
+		valid, err := cookieValidate(raw)
+		if err != nil {
+			return pluginsdk.AuthStatus{}, err
+		}
+		if !valid {
+			digest := sha256.Sum256([]byte(raw))
+			return pluginsdk.AuthStatus{}, c.KVSet("expired", digest[:])
+		}
+	}
+	return pluginsdk.AuthStatus{Authenticated: true}, c.KVDelete("expired")
 }
 
 // Status 和点歌可能在不同实例上运行。失效标记仅匹配被拒的凭据。
@@ -145,9 +159,14 @@ func (authenticator) Submit(_ *pluginsdk.Context, _, token string) (*pluginsdk.A
 	return loginSuccess(raw, ""), nil
 }
 
+func loginFields(raw string) (uin, key string, ok bool) {
+	uin, key = parseQQAuth(raw)
+	return uin, key, uin != "0" && key != "" && !strings.ContainsAny(raw, "\r\n")
+}
+
 func cookieValidate(raw string) (bool, error) {
-	uin, key := parseQQAuth(raw)
-	if uin == "0" || key == "" || strings.ContainsAny(raw, "\r\n") {
+	uin, key, ok := loginFields(raw)
+	if !ok {
 		return false, nil
 	}
 	payload := map[string]any{
@@ -230,14 +249,20 @@ func cookieCreated(raw string) int64 {
 	return created
 }
 
-func cookieRenew(c *pluginsdk.Context, raw string, previous []byte) error {
+func cookieRenew(raw string, previous []byte) (string, error) {
 	created := cookieCreated(raw)
-	if created <= 0 {
-		return nil
+	age := time.Now().Unix() - created
+	if created <= 0 || age <= 20*3600 || age >= 24*3600 {
+		return "", nil
 	}
-	age := time.Since(time.Unix(created, 0))
-	if age < 20*time.Hour || age >= 24*time.Hour {
-		return nil
+	uin, key, ok := loginFields(raw)
+	if !ok {
+		return "", nil
+	}
+	if previous != nil {
+		if saved, _ := parseQQAuth(string(previous)); saved != uin {
+			return "", nil
+		}
 	}
 	fields := make(map[string]string)
 	for part := range strings.SplitSeq(raw, ";") {
@@ -246,15 +271,6 @@ func cookieRenew(c *pluginsdk.Context, raw string, previous []byte) error {
 			if _, found := fields[name]; !found {
 				fields[name] = strings.TrimSpace(value)
 			}
-		}
-	}
-	if fields["psrf_qqrefresh_token"] == "" || fields["psrf_qqopenid"] == "" || fields["psrf_qqaccess_token"] == "" {
-		return nil
-	}
-	uin, key := parseQQAuth(raw)
-	if previous != nil {
-		if saved, _ := parseQQAuth(string(previous)); saved != uin {
-			return nil
 		}
 	}
 	param := map[string]any{
@@ -273,27 +289,20 @@ func cookieRenew(c *pluginsdk.Context, raw string, previous []byte) error {
 	var data cookieRefreshData
 	ok, err := cookieRequest("https://u6.y.qq.com/cgi-bin/musicu.fcg?format=json&inCharset=utf8&outCharset=utf8", payload, &data)
 	if err != nil {
-		return err
+		return "", err
 	}
 	next, err := data.Created.Int64()
 	if !ok || data.MusicKey == "" || data.MusicKey == "0" || err != nil || next <= created {
-		return errors.New("QQ音乐未返回新凭据")
+		return "", errors.New("QQ音乐未返回新凭据")
 	}
 	updated, err := data.updateCookie(fields)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if valid, err := cookieValidate(updated); err != nil || !valid {
-		return errors.New("QQ音乐续期校验失败")
+		return "", errors.New("QQ音乐续期校验失败")
 	}
-	swapped, err := c.KVCompareAndSwap("cookie", previous, []byte(updated))
-	if err != nil {
-		return err
-	}
-	if swapped {
-		cfg.Cookie = updated
-	}
-	return nil
+	return updated, nil
 }
 
 func (data cookieRefreshData) updateCookie(fields map[string]string) (string, error) {
