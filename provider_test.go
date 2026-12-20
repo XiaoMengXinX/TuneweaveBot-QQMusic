@@ -185,7 +185,7 @@ func TestQQResolveFallbackAndTags(t *testing.T) {
 	if !ok || tr.TagFormat != pluginsdk.TagFormatID3 || tags.Title != "Title (Live)" ||
 		!slices.Equal(tags.Artists, []string{"A", "B"}) || tags.Album != "Album" ||
 		tags.Date != "2020-01-02" || tags.TrackNumber != 3 || tags.DiscNumber != 1 ||
-		tr.DurationMS != 120000 || tr.CoverURL != "https://y.gtimg.cn/music/photo_new/T002M000album.jpg" {
+		tr.DurationMS != 120000 || tr.CoverURL != "https://y.gtimg.cn/music/photo_new/T002R1200x1200M000album.jpg" {
 		t.Fatal("incomplete track tags or artwork")
 	}
 }

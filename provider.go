@@ -98,9 +98,11 @@ func qqArtists(singers []qqSinger) []string {
 	return names
 }
 
+// qqCover 返回封面地址。专辑原图可达数千像素，CDN 按 R<宽>x<高> 缩小且不放大，
+// 取 1200 像素以内。
 func qqCover(song *qqSong) string {
 	if song.Album.MID != "" {
-		return "https://y.gtimg.cn/music/photo_new/T002M000" + song.Album.MID + ".jpg"
+		return "https://y.gtimg.cn/music/photo_new/T002R1200x1200M000" + song.Album.MID + ".jpg"
 	}
 	if len(song.VS) > 1 && song.VS[1] != "" {
 		return "https://y.qq.com/music/photo_new/T062M000" + song.VS[1] + ".jpg"
