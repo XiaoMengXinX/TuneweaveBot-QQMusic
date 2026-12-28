@@ -2,14 +2,34 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
+
+// 登录参数可能出现在 URL 和底层错误文本中，只回传可确认的原因。
+func requestFailure(action string, err error) error {
+	host, _ := errors.AsType[*pluginsdk.Error](err)
+
+	if sdk, ok := any(host).(interface{ LogCause() error }); ok && host != nil {
+		if cause := sdk.LogCause(); cause != nil {
+			return fmt.Errorf("%s：%w", action, cause)
+		}
+	}
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled, io.EOF, io.ErrUnexpectedEOF} {
+		if errors.Is(err, cause) || (host != nil && host.Message == cause.Error()) {
+			return fmt.Errorf("%s：%w", action, cause)
+		}
+	}
+	return errors.New(action)
+}
 
 func qqRequest(req *http.Request, out any) error {
 	req.Header.Set("Referer", "https://y.qq.com/")
@@ -20,7 +40,7 @@ func qqRequest(req *http.Request, out any) error {
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := hc.Do(req)
 	if err != nil {
-		return errors.New("QQ音乐请求失败")
+		return requestFailure("QQ音乐请求失败", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTooManyRequests {
@@ -30,7 +50,10 @@ func qqRequest(req *http.Request, out any) error {
 		return fmt.Errorf("QQ音乐 HTTP %d", resp.StatusCode)
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
-		return errors.New("QQ音乐响应格式异常")
+		if syntax, ok := errors.AsType[*json.SyntaxError](err); ok {
+			return fmt.Errorf("响应 JSON 语法错误（第 %d 字节）", syntax.Offset)
+		}
+		return fmt.Errorf("解析响应失败：%w", err)
 	}
 	return nil
 }
@@ -68,10 +91,12 @@ func qqRPC[T any](module, method string, param map[string]any, cookie string, ou
 		req.Header.Set("Cookie", cookie)
 	}
 	var result struct {
-		Code int `json:"code"`
-		Req  struct {
-			Code int `json:"code"`
-			Data *T  `json:"data"`
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Req     struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+			Data    *T     `json:"data"`
 		} `json:"req"`
 	}
 	if err := qqRequest(req, &result); err != nil {
@@ -79,6 +104,9 @@ func qqRPC[T any](module, method string, param map[string]any, cookie string, ou
 	}
 	if result.Code != 0 || result.Req.Code != 0 {
 		message := fmt.Sprintf("QQ音乐 %s 返回 %d/%d", method, result.Code, result.Req.Code)
+		if detail := cmp.Or(result.Req.Message, result.Message); detail != "" {
+			message += " " + detail
+		}
 		switch result.Req.Code {
 		case 404:
 			return pluginsdk.Fail(pluginsdk.CodeNotFound, message)

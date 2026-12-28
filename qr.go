@@ -37,7 +37,7 @@ func qrDo(req *http.Request) (*http.Response, error) {
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		// url.Error 可能包含完整的登录参数。
-		return nil, fmt.Errorf("QQ扫码登录请求%s失败", req.URL.Path)
+		return nil, requestFailure("扫码登录请求 "+req.URL.Path+" 失败", err)
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusFound {
 		resp.Body.Close()
@@ -59,7 +59,10 @@ func beginQR(_ *pluginsdk.Context) (*pluginsdk.AuthChallenge, error) {
 	}
 	defer resp.Body.Close()
 	png, err := io.ReadAll(resp.Body)
-	if err != nil || http.DetectContentType(png) != "image/png" {
+	if err != nil {
+		return nil, fmt.Errorf("读取登录二维码失败：%w", err)
+	}
+	if http.DetectContentType(png) != "image/png" {
 		return nil, errors.New("QQ登录二维码图片无效")
 	}
 	for _, cookie := range qrCookies(resp) {
@@ -106,7 +109,7 @@ func (authenticator) Poll(_ *pluginsdk.Context, key string) (*pluginsdk.AuthStat
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, errors.New("读取QQ扫码状态失败")
+		return nil, fmt.Errorf("读取扫码状态失败：%w", err)
 	}
 	fields := qrCallback.FindStringSubmatch(strings.TrimSpace(string(body)))
 	if fields == nil {

@@ -57,7 +57,7 @@ func cookieLoad(c *pluginsdk.Context) ([]byte, error) {
 	}
 	value, found, err := c.KVGet("cookie")
 	if err != nil {
-		return nil, errors.New("QQ音乐凭据读取失败")
+		return nil, requestFailure("凭据读取失败", err)
 	}
 	if !found {
 		return nil, nil
@@ -76,7 +76,7 @@ func cookieLoad(c *pluginsdk.Context) ([]byte, error) {
 
 func cookieSave(c *pluginsdk.Context, credential string) error {
 	if err := c.KVSet("cookie", []byte(credential)); err != nil {
-		return errors.New("QQ音乐凭据保存失败")
+		return requestFailure("凭据保存失败", err)
 	}
 	cfg.Cookie = credential
 	return c.KVDelete("expired")
@@ -96,7 +96,7 @@ func (authenticator) Status(c *pluginsdk.Context) (pluginsdk.AuthStatus, error) 
 	if cfg.AutoRenew {
 		updated, err = cookieRenew(raw, previous)
 		if err != nil {
-			c.Log(pluginsdk.LevelWarn, "凭据续期失败，继续检查原会话")
+			c.Log(pluginsdk.LevelWarn, "凭据续期失败："+err.Error())
 		}
 	}
 	if updated != "" {
@@ -299,7 +299,11 @@ func cookieRenew(raw string, previous []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if valid, err := cookieValidate(updated); err != nil || !valid {
+	valid, err := cookieValidate(updated)
+	if err != nil {
+		return "", err
+	}
+	if !valid {
 		return "", errors.New("QQ音乐续期校验失败")
 	}
 	return updated, nil
