@@ -380,3 +380,26 @@ func TestRenewalWindow(t *testing.T) {
 		}
 	})
 }
+
+func TestShortCallValidatesWithoutRenewal(t *testing.T) {
+	h := cookieTestHost(t)
+	setter, ok := any(h).(interface{ SetDeadline(time.Time) })
+	if !ok {
+		t.Skip("当前 SDK 未提供调用截止时间")
+	}
+	cfg.AutoRenew = true
+	cfg.Cookie = fmt.Sprintf("uin=42; qqmusic_key=old; psrf_musickey_createtime=%d", time.Now().Add(-21*time.Hour).Unix())
+	setter.SetDeadline(time.Now().Add(500 * time.Millisecond))
+	calls := 0
+	h.Transport = cookieTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "u6.y.qq.com" {
+			t.Fatal("unexpected renewal")
+		}
+		calls++
+		return cookieResponse(cookieTestValid), nil
+	})
+	var status pluginsdk.AuthStatus
+	if err := h.Call("auth.status", nil, nil, &status); err != nil || !status.Authenticated || calls != 1 {
+		t.Fatalf("status = %+v, error = %v, calls = %d", status, err, calls)
+	}
+}

@@ -93,7 +93,15 @@ func (authenticator) Status(c *pluginsdk.Context) (pluginsdk.AuthStatus, error) 
 	}
 	// 续期由创建时间触发。未取得可用的新凭据时，再检查原会话。
 	var updated string
-	if cfg.AutoRenew {
+	// 续期还需校验新凭据，临近截止时直接检查原会话。
+	renew := cfg.AutoRenew
+	if host, ok := any(c).(interface{ Remaining() (time.Duration, bool) }); ok && renew {
+		if left, timed := host.Remaining(); timed && left < time.Second {
+			renew = false
+			c.Log(pluginsdk.LevelDebug, "剩余时间不足，跳过凭据续期")
+		}
+	}
+	if renew {
 		updated, err = cookieRenew(raw, previous)
 		if err != nil {
 			c.Log(pluginsdk.LevelWarn, "凭据续期失败："+err.Error())
