@@ -335,6 +335,9 @@ func TestCookieRenewal(t *testing.T) {
 					t.Fatal("replaced other account")
 				}
 			case "renewal failed", "expired":
+				if len(host.Logs) != 1 || host.Logs[0].Level != pluginsdk.LevelWarn || strings.Contains(host.Logs[0].Message, "qqmusic_key") {
+					t.Fatalf("unexpected renewal log: %+v", host.Logs)
+				}
 				if calls != 2 || saved != initial || (host.KV["expired"] != nil) != (mode == "expired") {
 					t.Fatal("renewal failure did not check the original session")
 				}

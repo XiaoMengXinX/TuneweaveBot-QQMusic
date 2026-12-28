@@ -96,7 +96,7 @@ func (authenticator) Status(c *pluginsdk.Context) (pluginsdk.AuthStatus, error) 
 	if cfg.AutoRenew {
 		updated, err = cookieRenew(raw, previous)
 		if err != nil {
-			c.Log(pluginsdk.LevelWarn, "QQ音乐凭据续期失败，检查原会话")
+			c.Log(pluginsdk.LevelWarn, "凭据续期失败，继续检查原会话")
 		}
 	}
 	if updated != "" {
