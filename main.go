@@ -7,7 +7,7 @@ import (
 	"github.com/XiaoMengXinX/TuneweaveBot/pluginsdk"
 )
 
-const pluginVersion = "1.1.3"
+const pluginVersion = "1.1.4"
 const providerName = "qqmusic"
 const displayName = "QQ音乐"
 const defaultQuality = "hires"
